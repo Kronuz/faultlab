@@ -9,7 +9,7 @@ include(FetchContent)
 # map_shared and link (the faultlab seam, completion:d8b538c or later).
 # A consumer that already defines completion (completion's own tests) keeps its own copy.
 if(NOT TARGET completion::completion)
-	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 30615161bebf6adb8297a8a16b338cb1952ce692)
+	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 7df657dd2eadab29102c41adf966108163ab4560)
 	FetchContent_MakeAvailable(completion)
 endif()
 
