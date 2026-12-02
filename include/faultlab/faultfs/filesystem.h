@@ -281,7 +281,6 @@ private:
 		check_counts();
 		return used_;
 	}
-	bool plain() const { return flush_ == flush_mode::plain; }
 	// Whether a sync at `site` reaches the medium, not just the drive's cache.
 	bool durable_at(sync_site site) const { return persists(call_for(site, flush_, platform_), platform_); }
 	// A directory sync whose call stops at the drive's cache: the names it covered wait for a
@@ -291,9 +290,20 @@ private:
 			if (detail::parent(e.a) == directory) { e.pushed = true; }
 		}
 	}
-	// flush_device in plain mode: the pushed bytes and ordering points, and the pushed names.
+	// flush_device: the staged and pushed bytes, then the pushed names applied to the durable ones
+	// in log order; later ops stay logged for a crash to replay. With nothing pushed or staged
+	// (full mode) it changes nothing.
 	void flush_device() {
-		if (plain()) { settle_log([](const logged& e) { return e.pushed; }); }
+		settle_staged();
+		bool any = false;
+		for (const auto& e : log_) {
+			if (!e.pushed) { continue; }
+			apply(durable_names_, e);
+			any = true;
+		}
+		if (!any) { return; }
+		std::erase_if(log_, [](const logged& e) { return e.pushed; });
+		recount();
 	}
 	// A sync whose call stops at the drive's cache: `node`'s synced bytes wait for the next
 	// ordering point, which orders them ahead of later changes, and a crash may drop them.
@@ -476,15 +486,14 @@ private:
 		pushed_.clear();
 		recount();
 	}
-	// What the ordering points staged, then the namespace ops `which` picks, durable. Their
-	// durable names differ from the current ones only at the paths the ops touched.
-	template <class Which>
-	void settle_log(Which&& which) {
+	// sync_directory: what the ordering points staged, then `directory`'s namespace, durable. Its
+	// durable names differ from its current ones only at the paths its logged ops touched.
+	void settle_directory(const std::string& directory) {
 		settle_staged();
 		std::set<std::string> touched;
 		std::vector<std::uint64_t> dropped;
 		std::erase_if(log_, [&](const logged& e) {
-			if (!which(e)) { return false; }
+			if (detail::parent(e.a) != directory) { return false; }
 			touched.insert(e.a);
 			if (!e.b.empty()) { touched.insert(e.b); }
 			dropped.push_back(e.id);
@@ -498,10 +507,6 @@ private:
 			}
 		}
 		for (const std::uint64_t id : dropped) { unref(id, false); }
-	}
-	// sync_directory: what the ordering points staged, then `directory`'s namespace, durable.
-	void settle_directory(const std::string& directory) {
-		settle_log([&](const logged& e) { return detail::parent(e.a) == directory; });
 #if FAULTLAB_CHECK_COUNTS
 		for (const auto* m : {&names_, &durable_names_}) {
 			const auto* other = m == &names_ ? &durable_names_ : &names_;

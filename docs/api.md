@@ -64,8 +64,8 @@ when it is missing); its files are `journal::File`s. The whole seam is modeled:
   `sync_files_and_directory`) are the seam's defaults over them; `order_files_and_directory` is
   the ordering point that stages each file ahead of later changes.
 - `flush_device`: a device cache flush (`op::flush_device`, fault-injectable like `sync_directory`).
-  In plain mode it makes the bytes and names that plain syncs pushed, and what ordering points
-  staged, durable; in full mode it changes nothing ([crash model](mechanisms/crash-model.md#device-flush)).
+  It makes the bytes and names that plain syncs pushed, and what ordering points staged, durable;
+  with nothing pushed (full mode) it changes nothing ([crash model](mechanisms/crash-model.md#device-flush)).
 - `preallocate` (a mutation; reserves space), `map` (read-only, with `map_files`),
   `map_shared` (`EACCES` read-only, `EINVAL` past the end; its stores reach the model when a call
   folds them, nothing once the power is off, and `File::sync` leaves them tearable), `try_lease` (shared leases coexist, an exclusive one excludes), `inspect`.

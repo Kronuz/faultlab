@@ -661,6 +661,84 @@ int main() {
 			CHECK(exists(fs, "seg") && fs.view("seg") == std::string(512, 's'));
 		}
 	});
+	// A plain flush settles the pushed names alone, in log order: a later unsynced op on the same
+	// path stays for the crash to replay.
+	auto flushed_states = [](auto&& setup) {
+		std::set<std::string> seen;
+		for (std::uint64_t seed = 0; seed < 128; ++seed) {
+			filesystem fs;
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			setup(fs);
+			fs.crash(seed);
+			std::string state;
+			for (const auto& n : fs.list()) { state += n + "=" + std::string(fs.view(n).substr(0, 1)) + " "; }
+			seen.insert(state);
+		}
+		return seen;
+	};
+	auto pushed = [](io& d, const char* name, char c) {
+		auto f = d.create_exclusive(name);
+		f->write_at(0, std::string(512, c));
+		f->sync();
+	};
+	run("flush_device: a pushed file renamed unsynced is under one name or the other", [&] {
+		const auto seen = flushed_states([&](filesystem& fs) {
+			io d(fs);
+			pushed(d, "tmp", 'n');
+			d.sync_directory();
+			d.replace("tmp", "final");
+			d.flush_device();
+		});
+		CHECK(seen == (std::set<std::string>{"tmp=n ", "final=n "}));
+	});
+	run("flush_device: a pushed file removed unsynced may be kept or not", [&] {
+		const auto seen = flushed_states([&](filesystem& fs) {
+			io d(fs);
+			pushed(d, "a", 'n');
+			d.sync_directory();
+			d.remove("a");
+			d.flush_device();
+		});
+		CHECK(seen == (std::set<std::string>{"a=n ", ""}));
+	});
+	run("flush_device: an unsynced remove and create over a pushed name is not made durable", [&] {
+		const auto seen = flushed_states([&](filesystem& fs) {
+			io d(fs);
+			pushed(d, "a", 'x');
+			d.sync_directory();
+			d.remove("a");
+			pushed(d, "a", 'y');
+			d.flush_device();
+		});
+		CHECK(seen.count("a=x "));  // the pushed file survives a crash that loses what followed
+		CHECK(seen.count("a=y "));
+	});
+	run("flush_device: an unsynced rename onto a pushed name may be lost, and never leaves one inode under two names", [&] {
+		const auto seen = flushed_states([&](filesystem& fs) {
+			io d(fs);
+			pushed(d, "c", 'c');
+			fs.set_flush_mode(ff::flush_mode::full, ff::sync_platform::macos);
+			d.sync_directory();  // c durable
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			pushed(d, "a", 'a');
+			d.sync_directory();  // a pushed
+			d.replace("c", "a");  // never directory-synced
+			d.flush_device();
+		});
+		CHECK(seen.count("a=a c=c "));
+		CHECK(seen.count("a=c "));
+		CHECK(!seen.count("a=c c=c "));
+	});
+	run("flush_device in full mode settles the pushes a plain phase left", [&] {
+		const auto seen = flushed_states([&](filesystem& fs) {
+			io d(fs);
+			pushed(d, "a", 'n');
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::full, ff::sync_platform::macos);
+			d.flush_device();
+		});
+		CHECK(seen == (std::set<std::string>{"a=n "}));
+	});
 	run("flush_device in full mode changes nothing: unflushed writes and names stay unsettled", [] {
 		std::set<bool> kept;
 		for (std::uint64_t seed = 0; seed < 64; ++seed) {

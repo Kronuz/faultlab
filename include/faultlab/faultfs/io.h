@@ -192,9 +192,9 @@ public:
 		fs_->collect();
 		if (f) { detail::fail(f->error, "faultfs sync_directory"); }
 	}
-	// A device cache flush, whatever the flush mode: in plain mode, every byte a file sync pushed,
-	// every name a directory sync pushed and every ordering point's staging becomes durable, as a
-	// full sync's device flush makes them; full mode already is, so nothing changes.
+	// A device cache flush, whatever the flush mode: every byte a file sync pushed, every name a
+	// directory sync pushed and every ordering point's staging becomes durable; later ops stay
+	// unsettled, and with nothing pushed (full mode) nothing changes.
 	void flush_device() override {
 		std::lock_guard lock(fs_->mu_);
 		enter();

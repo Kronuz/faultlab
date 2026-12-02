@@ -161,7 +161,6 @@ int main() {
 		ff::recorder rec(posix(dir / "sub"), shadow, "sub");
 		CHECK(verifies(rec, dir / "sub"));
 	});
-	fs::remove_all(fs::path(".scratch") / ("recorder-" + std::to_string(::getpid())));
 	run("flush_device is one event, replayed on the real and the shadow IO, and a fault on it fails the call", [] {
 		for (auto mode : {j::FlushMode::full, j::FlushMode::plain}) {
 			const auto dir = fresh(mode == j::FlushMode::plain ? "flush-plain" : "flush-full");
@@ -200,5 +199,6 @@ int main() {
 			CHECK(labels(rec).back() == "flush_device");
 		}
 	});
+	fs::remove_all(fs::path(".scratch") / ("recorder-" + std::to_string(::getpid())));
 	return faultlab_test::verdict();
 }

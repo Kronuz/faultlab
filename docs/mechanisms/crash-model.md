@@ -70,12 +70,13 @@ drive holds, the last push.
 
 `io::flush_device()` is completion's `IO::flush_device()`: a device cache flush in any flush mode,
 an op of its own (`op::flush_device`), so a fault rule fails it as it fails `sync_directory`, before
-or after its effect, and a power cut counts it as a mutation. In plain mode it is the device flush
-a full sync makes: every byte a plain `File::sync` pushed, every name a plain `sync_directory`
-pushed and everything an ordering point staged becomes durable, and the names and bytes changed
-since stay as they were. A name no directory sync covered is not made durable (a `link` or `create`
-that was never synced survives or not, as before). In full mode every sync already flushes the
-device, so a flush changes nothing. A failed flush that had its effect (`after`) settled them too.
+or after its effect, and a power cut counts it as a mutation. It makes durable every byte a plain
+`File::sync` pushed and everything an ordering point staged, and applies the names a plain
+`sync_directory` pushed to the durable names in log order. What came after stays as it was: a later
+op on the same path, and a name no directory sync covered, is replayed by `crash` as before, so a
+file renamed after its push is under one name or the other. In full mode every sync already
+flushes the device, so with nothing pushed a flush changes nothing; pushes left by an earlier plain
+phase are settled.
 
 ## What `crash` draws, in order
 

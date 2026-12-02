@@ -28,8 +28,8 @@
 // sync makes the call PosixIO makes (sync_call_at). F_FULLFSYNC, and fsync or fdatasync off macOS,
 // persist as above; macOS's plain fsync survives a kill but not a crash, its bytes ordered ahead
 // of the next ordering point only; a plain directory sync changes nothing. The default, full on
-// the host, is every sync as above. IO::flush_device is a device flush in any mode: in plain mode
-// it makes durable what plain syncs pushed (bytes and names) and what ordering points staged.
+// the host, is every sync as above. IO::flush_device is a device flush in any mode: it makes durable
+// what plain syncs pushed (bytes and names) and what ordering points staged.
 //
 // Faults: a rule fails the n-th operation of a kind, before or after its effect, with EIO or
 // ENOSPC; a capacity fails writes and preallocations that grow the total past it with ENOSPC;
