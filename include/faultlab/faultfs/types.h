@@ -26,7 +26,7 @@
 
 namespace kronuz::faultlab {
 
-enum class op { write, sync, sync_directory, create, replace, remove, truncate, link, preallocate, lease };
+enum class op { write, sync, sync_directory, flush_device, create, replace, remove, truncate, link, preallocate, lease };
 
 // Fails the `nth` (1-based) operation of `kind` counted from when the rule is added, before or
 // after its effect takes place. A failed sync with `keep` leaves the unsynced pages readable and

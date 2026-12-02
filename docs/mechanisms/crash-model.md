@@ -61,10 +61,21 @@ holds where F_BARRIERFSYNC orders, which Apple guarantees only on its own SSDs (
 between its push and the point records its bytes at the point in `at_mark` (pushes only: a stray
 an earlier point staged keeps that point's bytes as its cut), which `as_of`
 prefers at one epoch, so a crash cut at that point may keep the later write. A plain directory
-sync changes nothing. Nothing settles until a full sync flushes the device, which settles every
+sync changes nothing. Nothing settles until a full sync or a `flush_device` flushes the device, which settles every
 push and every staged epoch; in plain mode on macOS the epochs and their staged copies
 accumulate until a crash. A failed plain sync drops the unsynced bytes and reads back what the
 drive holds, the last push.
+
+## Device flush
+
+`io::flush_device()` is completion's `IO::flush_device()`: a device cache flush in any flush mode,
+an op of its own (`op::flush_device`), so a fault rule fails it as it fails `sync_directory`, before
+or after its effect, and a power cut counts it as a mutation. In plain mode it is the device flush
+a full sync makes: every byte a plain `File::sync` pushed, every name a plain `sync_directory`
+pushed and everything an ordering point staged becomes durable, and the names and bytes changed
+since stay as they were. A name no directory sync covered is not made durable (a `link` or `create`
+that was never synced survives or not, as before). In full mode every sync already flushes the
+device, so a flush changes nothing. A failed flush that had its effect (`after`) settled them too.
 
 ## What `crash` draws, in order
 

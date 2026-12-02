@@ -27,6 +27,9 @@ fs::path fresh(const std::string& name) {
 	return dir;
 }
 
+// A PosixIO in full mode, as the shadow faultfs defaults to.
+std::shared_ptr<j::PosixIO> posix(const fs::path& dir) { return std::make_shared<j::PosixIO>(dir, j::PosixIOOptions{j::FlushMode::full}); }
+
 bool verifies(const ff::recorder& rec, const fs::path& dir, std::span<const std::string_view> length_only = {}) {
 	try {
 		rec.verify(dir, length_only);
@@ -51,7 +54,7 @@ int main() {
 	run("every mutating primitive is one event; the shadow matches the real directory", [] {
 		const auto dir = fresh("events");
 		auto shadow = ff::load(dir);
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir), shadow);
+		ff::recorder rec(posix(dir), shadow);
 		auto f = rec.create_exclusive("tmp");
 		f->write_at(0, "published");
 		f->sync();
@@ -70,7 +73,7 @@ int main() {
 	run("a cut after an event recovers on faultfs and on disk", [] {
 		const auto dir = fresh("cut");
 		auto shadow = ff::load(dir);
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir), shadow);
+		ff::recorder rec(posix(dir), shadow);
 		auto f = rec.create_exclusive("data");
 		f->write_at(0, std::string(1500, 'x'));
 		f->sync();
@@ -89,7 +92,7 @@ int main() {
 		state.crash(1, {.size = ff::size_pick::durable});
 		const auto out = fresh("cut-materialized");
 		ff::materialize(state, out);
-		j::PosixIO recovered(out);
+		j::PosixIO recovered(out, j::PosixIOOptions{j::FlushMode::full});
 		auto r = recovered.open_existing("data");
 		CHECK(r->size() == 1500);
 		auto back = ff::load(out);
@@ -98,7 +101,7 @@ int main() {
 	run("faults fail the real call before or after it", [] {
 		const auto dir = fresh("faults");
 		auto shadow = ff::load(dir);
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir), shadow);
+		ff::recorder rec(posix(dir), shadow);
 		auto f = rec.create_exclusive("f");
 		rec.add_fault({ff::op::write, 1, ENOSPC});
 		CHECK_ERRNO(f->write_at(0, "lost"), ENOSPC);
@@ -113,7 +116,7 @@ int main() {
 	run("verify catches a raw write and a raw link", [] {
 		const auto dir = fresh("raw");
 		auto shadow = ff::load(dir);
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir), shadow);
+		ff::recorder rec(posix(dir), shadow);
 		auto f = rec.create_exclusive("f");
 		f->write_at(0, "through the seam");
 		CHECK(verifies(rec, dir));
@@ -131,7 +134,7 @@ int main() {
 	run("a mapped file verifies by length only", [] {
 		const auto dir = fresh("mapped");
 		auto shadow = ff::load(dir);
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir), shadow);
+		ff::recorder rec(posix(dir), shadow);
 		auto f = rec.create_exclusive("change");
 		f->truncate(4096);
 		auto m = f->map_shared(4096);
@@ -155,9 +158,47 @@ int main() {
 		CHECK(shadow.view("sub/b") == "beta");
 		shadow.crash(0);  // durable
 		CHECK(shadow.view("a") == "alpha");
-		ff::recorder rec(std::make_shared<j::PosixIO>(dir / "sub"), shadow, "sub");
+		ff::recorder rec(posix(dir / "sub"), shadow, "sub");
 		CHECK(verifies(rec, dir / "sub"));
 	});
 	fs::remove_all(fs::path(".scratch") / ("recorder-" + std::to_string(::getpid())));
+	run("flush_device is one event, replayed on the real and the shadow IO, and a fault on it fails the call", [] {
+		for (auto mode : {j::FlushMode::full, j::FlushMode::plain}) {
+			const auto dir = fresh(mode == j::FlushMode::plain ? "flush-plain" : "flush-full");
+			auto shadow = ff::load(dir);
+			if (mode == j::FlushMode::plain) { shadow.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos); }
+			ff::recorder rec(std::make_shared<j::PosixIO>(dir, j::PosixIOOptions{mode}), shadow);
+			auto f = rec.create_exclusive("f");
+			f->write_at(0, std::string(512, 'n'));
+			f->sync();
+			rec.sync_directory();
+			rec.flush_device();
+			CHECK(labels(rec) == (names{"start", "create f", "write f", "sync f", "sync_directory", "flush_device"}));
+			CHECK(shadow.operations(ff::op::flush_device) == 1);
+			CHECK(verifies(rec, dir));
+			for (std::uint64_t seed = 0; seed < 32; ++seed) {  // the cut after the flush keeps the plain syncs' name and bytes
+				auto state = rec.events().back().state.snapshot();
+				state.crash(seed);
+				CHECK(state.list() == (names{"f"}) && state.view("f") == std::string(512, 'n'));
+			}
+			CHECK(mode == j::FlushMode::full || [&] {  // the cut before it may lose them
+				std::set<bool> kept;
+				for (std::uint64_t seed = 0; seed < 64; ++seed) {
+					auto state = rec.events()[rec.events().size() - 2].state.snapshot();
+					state.crash(seed);
+					kept.insert(state.list() == (names{"f"}) && state.view("f") == std::string(512, 'n'));
+				}
+				return kept.count(false) != 0;
+			}());
+			rec.add_fault({ff::op::flush_device, 1, EIO});
+			const auto before = rec.events().size();
+			CHECK_ERRNO(rec.flush_device(), EIO);
+			CHECK(rec.events().size() == before);  // failed before: nothing was recorded
+			rec.add_fault({ff::op::flush_device, 1, EIO, true});
+			CHECK_ERRNO(rec.flush_device(), EIO);
+			CHECK(rec.events().size() == before + 1);
+			CHECK(labels(rec).back() == "flush_device");
+		}
+	});
 	return faultlab_test::verdict();
 }

@@ -2,7 +2,7 @@
 // Copyright © 2026 Germán Méndez Bravo (Kronuz)
 
 // faultfs's directory, class io (a journal::IO): opens, creates, replace, link and remove, scans,
-// inspections, ordering points, directory syncs and owner locks.
+// inspections, ordering points, directory syncs, device flushes and owner locks.
 #pragma once
 
 #include "completion/io.h"
@@ -184,9 +184,25 @@ public:
 		enter();
 		const fault* f = fs_->check(op::sync_directory);
 		if (f && !f->after) { detail::fail(f->error, "faultfs sync_directory"); }
-		if (fs_->durable_at(sync_site::directory)) { fs_->settle_directory(directory_); }
+		if (fs_->durable_at(sync_site::directory)) {
+			fs_->settle_directory(directory_);
+		} else {
+			fs_->push_directory(directory_);
+		}
 		fs_->collect();
 		if (f) { detail::fail(f->error, "faultfs sync_directory"); }
+	}
+	// A device cache flush, whatever the flush mode: in plain mode, every byte a file sync pushed,
+	// every name a directory sync pushed and every ordering point's staging becomes durable, as a
+	// full sync's device flush makes them; full mode already is, so nothing changes.
+	void flush_device() override {
+		std::lock_guard lock(fs_->mu_);
+		enter();
+		const fault* f = fs_->check(op::flush_device);
+		if (f && !f->after) { detail::fail(f->error, "faultfs flush_device"); }
+		fs_->flush_device();
+		fs_->collect();
+		if (f) { detail::fail(f->error, "faultfs flush_device"); }
 	}
 
 protected:

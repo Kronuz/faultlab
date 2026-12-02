@@ -63,6 +63,9 @@ when it is missing); its files are `journal::File`s. The whole seam is modeled:
   before them (pushed, with a plain call on macOS); the group syncs (`sync_files`, `sync_data_files`,
   `sync_files_and_directory`) are the seam's defaults over them; `order_files_and_directory` is
   the ordering point that stages each file ahead of later changes.
+- `flush_device`: a device cache flush (`op::flush_device`, fault-injectable like `sync_directory`).
+  In plain mode it makes the bytes and names that plain syncs pushed, and what ordering points
+  staged, durable; in full mode it changes nothing ([crash model](mechanisms/crash-model.md#device-flush)).
 - `preallocate` (a mutation; reserves space), `map` (read-only, with `map_files`),
   `map_shared` (`EACCES` read-only, `EINVAL` past the end; its stores reach the model when a call
   folds them, nothing once the power is off, and `File::sync` leaves them tearable), `try_lease` (shared leases coexist, an exclusive one excludes), `inspect`.
@@ -76,7 +79,7 @@ when it is missing); its files are `journal::File`s. The whole seam is modeled:
 | `load(path)` | A durable model of a real directory: its subdirectories, files and bytes. |
 | `materialize(fs, path)` | Writes a model's current names and bytes into a missing or empty directory (0700, files 0600). |
 | `recorder(shared_ptr<IO> real, filesystem& shadow, directory = {})` | A `journal::IO` that runs each call on `real`, then on `shadow`'s `directory`. |
-| `events()` | `{label, state}` per mutating primitive (`create x`, `write x`, `sync x`, `link a b`, `remove x`, `sync_directory`, `order_files_and_directory`, ...), event 0 `start`. |
+| `events()` | `{label, state}` per mutating primitive (`create x`, `write x`, `sync x`, `link a b`, `remove x`, `sync_directory`, `flush_device`, `order_files_and_directory`, ...), event 0 `start`. |
 | `note(label)` | A labelled event from a test hook. |
 | `add_fault(fault)` | Fails the `nth` real call of a kind, before (nothing happens) or after (both happen, recorded). |
 | `verify(real_directory, length_only = {})` | Throws unless the shadow's names and bytes equal the real directory's; `length_only` files (mapped) by length. |

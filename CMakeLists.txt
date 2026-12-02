@@ -6,10 +6,10 @@ project(faultlab LANGUAGES CXX)
 # log. Header-only. The Python half (python/faultlab) is stdlib only.
 include(FetchContent)
 # completion's io.h: the File and IO seam faultfs implements, with preallocate, advise,
-# map_shared and link (the faultlab seam, completion:d8b538c).
+# map_shared, link and flush_device (completion:9ca83cc).
 # A consumer that already defines completion (completion's own tests) keeps its own copy.
 if(NOT TARGET completion::completion)
-	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG d8b538c6778f0a1b969e42c8428995d1d29d4731)
+	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 9ca83cca400ee5318f74aa480b56a4b9d4ff48ec)
 	FetchContent_MakeAvailable(completion)
 endif()
 

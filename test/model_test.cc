@@ -606,5 +606,95 @@ int main() {
 		}
 		CHECK(seen.count("AX") && seen.count("A"));
 	});
+	// IO::flush_device: a device cache flush, an op of its own.
+	run("flush_device in plain mode makes the synced bytes durable; a sync after it may not be", [] {
+		std::set<std::pair<char, char>> seen;  // the synced-before and the synced-after file: 'n' kept, 'o' dropped
+		for (std::uint64_t seed = 0; seed < 64; ++seed) {
+			filesystem fs;
+			io d(fs);
+			auto a = d.create_exclusive("a");
+			auto b = d.create_exclusive("b");
+			a->write_at(0, std::string(512, 'o'));
+			b->write_at(0, std::string(512, 'o'));
+			a->sync();
+			b->sync();
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			a->write_at(0, std::string(512, 'n'));
+			a->sync();
+			d.flush_device();
+			b->write_at(0, std::string(512, 'n'));
+			b->sync();
+			fs.crash(seed);
+			CHECK(fs.view("a") == std::string(512, 'n'));  // every crash keeps it
+			seen.insert({'n', fs.view("b") == std::string(512, 'n') ? 'n' : 'o'});
+		}
+		CHECK(seen.size() == 2);  // the one synced after the flush survives or not
+	});
+	run("flush_device in plain mode makes a plain directory sync's names durable, and only those", [] {
+		std::set<bool> later;
+		for (std::uint64_t seed = 0; seed < 64; ++seed) {
+			filesystem fs;
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			io d(fs);
+			d.create_exclusive("a")->sync();
+			d.sync_directory();  // fsync: the name waits in the drive's cache
+			d.create_exclusive("later");  // never directory-synced
+			d.flush_device();
+			fs.crash(seed);
+			CHECK(exists(fs, "a"));
+			later.insert(exists(fs, "later"));
+		}
+		CHECK(later.count(true) && later.count(false));
+	});
+	run("flush_device in plain mode settles what an ordering point staged", [] {
+		for (std::uint64_t seed = 0; seed < 64; ++seed) {
+			filesystem fs;
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			io d(fs);
+			auto seg = d.create_exclusive("seg");
+			seg->write_at(0, std::string(512, 's'));
+			std::vector<j::File*> staged{seg.get()};
+			d.order_files_and_directory(staged);
+			d.flush_device();
+			fs.crash(seed);
+			CHECK(exists(fs, "seg") && fs.view("seg") == std::string(512, 's'));
+		}
+	});
+	run("flush_device in full mode changes nothing: unflushed writes and names stay unsettled", [] {
+		std::set<bool> kept;
+		for (std::uint64_t seed = 0; seed < 64; ++seed) {
+			filesystem fs;
+			io d(fs);
+			d.create_exclusive("a")->write_at(0, "x");  // never synced
+			d.flush_device();
+			fs.crash(seed);
+			kept.insert(exists(fs, "a"));
+		}
+		CHECK(kept.count(true) && kept.count(false));
+	});
+	run("a fault on flush_device fails the call like sync_directory's, before or after its effect", [] {
+		for (bool after : {false, true}) {
+			filesystem fs;
+			io d(fs);
+			auto a = d.create_exclusive("a");
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			a->write_at(0, std::string(512, 'n'));
+			a->sync();
+			fs.add_fault({op::flush_device, 1, EIO, after});
+			CHECK_ERRNO(d.flush_device(), EIO);
+			CHECK(fs.operations(op::flush_device) == 1);
+			std::set<bool> kept;
+			for (std::uint64_t seed = 0; seed < 64; ++seed) {
+				auto state = fs.snapshot();
+				state.crash(seed);
+				kept.insert(state.view("a") == std::string(512, 'n'));
+			}
+			CHECK(kept.count(true));
+			CHECK(kept.count(false) == !after);  // failed before, it flushed nothing; after, it had its effect
+			d.flush_device();  // the rule fired once
+		}
+	});
 	return faultlab_test::verdict();
 }

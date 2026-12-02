@@ -199,6 +199,9 @@ public:
 	void sync_directory() override {
 		primitive(op::sync_directory, "sync_directory", [&] { real_->sync_directory(); }, [&] { shadow_.sync_directory(); });
 	}
+	void flush_device() override {
+		primitive(op::flush_device, "flush_device", [&] { real_->flush_device(); }, [&] { shadow_.flush_device(); });
+	}
 	void sync_files(std::span<journal::File* const> files) override { group(files, false, false); }
 	void sync_data_files(std::span<journal::File* const> files) override { group(files, true, false); }
 	void sync_files_and_directory(std::span<journal::File* const> files) override { group(files, false, true); }

@@ -4,6 +4,21 @@ All notable changes to `faultlab`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the library has no releases, so
 entries are dated.
 
+## 2026-12-01
+
+### Added
+
+- **`flush_device` in faultfs and the recorder.** completion's `IO::flush_device()` is an op the
+  crash model knows (`op::flush_device`, fault-injectable like `sync_directory`). In plain mode it
+  makes durable every byte and name that plain syncs pushed and everything an ordering point
+  staged; in full mode it changes nothing. The recorder records it as an event and replays it on
+  the real and shadow IO. See
+  [docs/mechanisms/crash-model.md](docs/mechanisms/crash-model.md#device-flush).
+
+### Changed
+
+- completion is pinned at 9ca83cc, where `PosixIO` requires a `FlushMode`.
+
 ## 2026-11-24
 
 ### Added
