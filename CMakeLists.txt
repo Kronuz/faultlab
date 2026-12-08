@@ -9,7 +9,7 @@ include(FetchContent)
 # map_shared, link and flush_device (completion:9ca83cc).
 # A consumer that already defines completion (completion's own tests) keeps its own copy.
 if(NOT TARGET completion::completion)
-	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 9ca83cca400ee5318f74aa480b56a4b9d4ff48ec)
+	FetchContent_Declare(completion GIT_REPOSITORY https://github.com/Kronuz/completion.git GIT_TAG 9289796612910bf2cb95d2cfa98094e46ae6a85e)
 	FetchContent_MakeAvailable(completion)
 endif()
 
