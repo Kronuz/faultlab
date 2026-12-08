@@ -201,13 +201,18 @@ public:
 private:
 	// File::sync and sync_data, as the call the flush mode makes at `site`: one that persists
 	// makes the synced bytes durable with what the ordering points staged (a device flush); one
-	// that stops at the drive's cache pushes them (filesystem::push).
+	// that stops at the drive's cache pushes them (filesystem::push), and a barrier also closes an
+	// ordering epoch (filesystem::barrier).
 	void flush(sync_site site) {
 		if (const auto us = fs_->sync_latency_.load(std::memory_order_relaxed)) { std::this_thread::sleep_for(std::chrono::microseconds(us)); }
 		std::lock_guard lock(fs_->mu_);
 		const accounted resized{*fs_, *node_};
 		enter();
 		auto effect = [&] {
+			if (fs_->call_at(site) == sync_call::barrier_fsync) {
+				fs_->barrier(*node_);
+				return;
+			}
 			if (!fs_->durable_at(site)) {
 				fs_->push(*node_);
 				return;

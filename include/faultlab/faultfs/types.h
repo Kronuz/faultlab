@@ -70,13 +70,14 @@ inline constexpr sync_platform host_platform = sync_platform::linux_kernel;
 inline constexpr sync_platform host_platform = sync_platform::other;
 #endif
 
-// macOS: full is F_FULLFSYNC everywhere; plain is fsync, and F_BARRIERFSYNC at an ordering point.
-// Linux: fsync, and fdatasync for File::sync_data, in either mode. Elsewhere: fsync.
+// macOS: full is F_FULLFSYNC everywhere; plain is fsync, and F_BARRIERFSYNC for File::sync_data
+// and at an ordering point (D198). Linux: fsync, and fdatasync for File::sync_data, in either
+// mode. Elsewhere: fsync.
 constexpr sync_call call_for(sync_site site, flush_mode mode, sync_platform platform) {
 	switch (platform) {
 	case sync_platform::macos:
 		if (mode == flush_mode::full) { return sync_call::full_fsync; }
-		return site == sync_site::order ? sync_call::barrier_fsync : sync_call::fsync;
+		return site == sync_site::data || site == sync_site::order ? sync_call::barrier_fsync : sync_call::fsync;
 	case sync_platform::linux_kernel:
 		return site == sync_site::data ? sync_call::fdatasync : sync_call::fsync;
 	case sync_platform::other:

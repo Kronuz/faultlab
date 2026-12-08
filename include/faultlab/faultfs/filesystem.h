@@ -180,8 +180,9 @@ public:
 	// The flush mode completion's PosixIO runs in and the platform whose sync calls it makes
 	// (default: full, on this host). A file or directory sync whose call persists makes its bytes
 	// or names durable; macOS's plain fsync leaves them in the drive's cache, where a kill keeps
-	// them and a crash may drop them, ordered ahead of the next ordering point. An ordering point
-	// stages whatever its call: the contract promises it only orders.
+	// them and a crash may drop them, ordered ahead of the next ordering point. macOS's plain
+	// File::sync_data (F_BARRIERFSYNC) pushes its bytes and is itself an ordering point. An
+	// ordering point stages whatever its call: the contract promises it only orders.
 	void set_flush_mode(flush_mode mode, sync_platform platform = host_platform) {
 		std::lock_guard lock(mu_);
 		flush_ = mode;
@@ -190,7 +191,7 @@ public:
 	// The call a sync at `site` makes under the flush mode and platform.
 	sync_call sync_call_at(sync_site site) const {
 		std::lock_guard lock(mu_);
-		return call_for(site, flush_, platform_);
+		return call_at(site);
 	}
 
 	// Power loss: rebuilds the state storage could hold, chosen by `seed` and `policy`; every open
@@ -281,8 +282,9 @@ private:
 		check_counts();
 		return used_;
 	}
-	// Whether a sync at `site` reaches the medium, not just the drive's cache.
-	bool durable_at(sync_site site) const { return persists(call_for(site, flush_, platform_), platform_); }
+	// The call a sync at `site` makes, and whether it reaches the medium, not just the drive's cache.
+	sync_call call_at(sync_site site) const { return call_for(site, flush_, platform_); }
+	bool durable_at(sync_site site) const { return persists(call_at(site), platform_); }
 	// A directory sync whose call stops at the drive's cache: the names it covered wait for a
 	// device flush, and a crash may drop them.
 	void push_directory(const std::string& directory) {
@@ -312,6 +314,15 @@ private:
 		node.stage(marks_.size(), node.synced());
 		strays_.insert(node.id);
 		pushed_.insert(node.id);
+	}
+	// F_BARRIERFSYNC on a file (macOS plain File::sync_data): `node`'s synced bytes pushed, then an
+	// ordering point that orders them, every earlier push and the namespace logged so far ahead of
+	// every later change, as order_files_and_directory's does. Nothing persists.
+	void barrier(detail::inode& node) {
+		const std::size_t epoch = marks_.size();
+		push(node);
+		marks_.push_back(log_.size());
+		order_pushed(epoch);
 	}
 	// Ordering point `epoch` orders what the files pushed before it (a device-wide barrier); a
 	// file written since its push records its bytes at the point too, which a crash cut there may

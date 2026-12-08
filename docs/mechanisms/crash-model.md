@@ -40,7 +40,7 @@ model keeps:
 | Platform | Mode | `File::sync` | `File::sync_data` | `sync_directory` | ordering point |
 |---|---|---|---|---|---|
 | macOS | full | F_FULLFSYNC | F_FULLFSYNC | F_FULLFSYNC | F_FULLFSYNC |
-| macOS | plain | fsync | fsync | fsync | F_BARRIERFSYNC |
+| macOS | plain | fsync | F_BARRIERFSYNC | fsync | F_BARRIERFSYNC |
 | Linux | either | fsync | fdatasync | fsync | fsync |
 | other | either | fsync | fsync | fsync | fsync |
 
@@ -48,7 +48,7 @@ model keeps:
 |---|---|---|
 | F_FULLFSYNC; fsync and fdatasync off macOS | kept | kept: the bytes or names become durable, with what the ordering points staged (a device flush) |
 | fsync on macOS | kept | may be dropped, as unsynced data: the bytes sit in the drive's cache |
-| F_BARRIERFSYNC | kept | orders only, as every ordering point does |
+| F_BARRIERFSYNC | kept | orders only, as every ordering point does; at `File::sync_data`, the file's bytes are pushed and the call is itself an ordering point |
 
 The default is full on the host, so a user that never sets a mode sees the calls it always saw.
 An ordering point stages whatever its call, since the contract promises it only orders.
@@ -65,6 +65,15 @@ sync changes nothing. Nothing settles until a full sync or a `flush_device` flus
 push and every staged epoch; in plain mode on macOS the epochs and their staged copies
 accumulate until a crash. A failed plain sync drops the unsynced bytes and reads back what the
 drive holds, the last push.
+
+A plain `File::sync_data` on macOS is F_BARRIERFSYNC, as completion issues it (D198): one call per
+turn that pushes the file's synced bytes, as a plain fsync does, then closes an ordering epoch
+(`filesystem::barrier`): a mark at the log's end, with `order_pushed` for the files pushed before
+it, so the turn, every earlier push and the namespace logged so far are ordered ahead of every later
+change, as at `order_files_and_directory`. Nothing persists. A cut therefore keeps a prefix of a
+file's turns: a later turn's bytes survive only with every earlier turn's, and the first turn it
+drops may be torn (`model_test`, "macOS plain sync_data (F_BARRIERFSYNC)"). A sync that fails
+before its effect closes no epoch; one that fails after it has closed one, like any sync's effect.
 
 ## Device flush
 

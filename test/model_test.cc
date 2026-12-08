@@ -14,6 +14,7 @@
 #include "check.h"
 
 #include <functional>
+#include <iterator>
 #include <set>
 
 namespace ff = kronuz::faultlab;
@@ -429,11 +430,80 @@ int main() {
 		const std::string v(fs.view("a"));
 		return v == std::string(1024, 'n') ? 'n' : v.substr(0, 512) == std::string(512, 'o') ? 'o' : '?';
 	};
+	run("call_for and persists by value: every site, mode and platform", [] {
+		using site = ff::sync_site;
+		using call = ff::sync_call;
+		const site sites[] = {site::file, site::data, site::directory, site::order};
+		// Per platform and mode, the call at file, data, directory and order (D198: macOS plain
+		// sync_data is a barrier).
+		const struct {
+			ff::sync_platform platform;
+			ff::flush_mode mode;
+			call calls[4];
+		} rows[] = {
+			{ff::sync_platform::macos, ff::flush_mode::full, {call::full_fsync, call::full_fsync, call::full_fsync, call::full_fsync}},
+			{ff::sync_platform::macos, ff::flush_mode::plain, {call::fsync, call::barrier_fsync, call::fsync, call::barrier_fsync}},
+			{ff::sync_platform::linux_kernel, ff::flush_mode::full, {call::fsync, call::fdatasync, call::fsync, call::fsync}},
+			{ff::sync_platform::linux_kernel, ff::flush_mode::plain, {call::fsync, call::fdatasync, call::fsync, call::fsync}},
+			{ff::sync_platform::other, ff::flush_mode::full, {call::fsync, call::fsync, call::fsync, call::fsync}},
+			{ff::sync_platform::other, ff::flush_mode::plain, {call::fsync, call::fsync, call::fsync, call::fsync}},
+		};
+		for (const auto& row : rows) {
+			filesystem fs;
+			fs.set_flush_mode(row.mode, row.platform);
+			for (std::size_t i = 0; i < std::size(sites); ++i) {
+				CHECK(ff::call_for(sites[i], row.mode, row.platform) == row.calls[i]);
+				CHECK(fs.sync_call_at(sites[i]) == row.calls[i]);
+			}
+		}
+		// Only F_BARRIERFSYNC and macOS's fsync stop at the drive's cache.
+		for (auto platform : {ff::sync_platform::macos, ff::sync_platform::linux_kernel, ff::sync_platform::other}) {
+			CHECK(ff::persists(call::fsync, platform) == (platform != ff::sync_platform::macos));
+			CHECK(ff::persists(call::fdatasync, platform));
+			CHECK(ff::persists(call::full_fsync, platform));
+			CHECK(!ff::persists(call::barrier_fsync, platform));
+		}
+	});
+	run("macOS plain sync_data (F_BARRIERFSYNC): a turn's write survives a cut only with every earlier turn's", [] {
+		// Two turns of one file, then a write to another file: a later write never survives
+		// without an earlier turn, and the cut still keeps any prefix.
+		std::set<std::string> seen;  // per seed, each turn's sector and the other file: kept (k) or old (o)
+		for (std::uint64_t seed = 0; seed < 512; ++seed) {
+			filesystem fs;
+			io d(fs);
+			auto log = d.create_exclusive("log");
+			auto other = d.create_exclusive("other");
+			CHECK(log->write_at(0, std::string(1024, 'o')) == 1024);
+			CHECK(other->write_at(0, std::string(512, 'o')) == 512);
+			log->sync();
+			other->sync();
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			CHECK(log->write_at(0, std::string(512, 'a')) == 512);
+			log->sync_data();
+			CHECK(log->write_at(512, std::string(512, 'b')) == 512);
+			log->sync_data();
+			CHECK(other->write_at(0, std::string(512, 'c')) == 512);
+			other->sync();
+			fs.crash(seed);
+			const std::string v(fs.view("log")), w(fs.view("other"));
+			CHECK(v.size() == 1024 && w.size() == 512);
+			if (v.size() != 1024 || w.size() != 512) { continue; }
+			const bool a = v.substr(0, 512) == std::string(512, 'a'), b = v.substr(512) == std::string(512, 'b'), c = w == std::string(512, 'c');
+			CHECK(a || v.substr(0, 512) == std::string(512, 'o'));
+			CHECK(b || v.substr(512) == std::string(512, 'o'));
+			CHECK(c || w == std::string(512, 'o'));
+			CHECK(!b || a);  // the second turn only with the first
+			CHECK(!c || (a && b));  // the other file's later write only with both turns
+			seen.insert(std::string{a ? 'k' : 'o', b ? 'k' : 'o', c ? 'k' : 'o'});
+		}
+		CHECK(seen.count("ooo") && seen.count("koo") && seen.count("kko") && seen.count("kkk"));  // every prefix reachable
+	});
 	run("macOS fsync (plain): a kill keeps the synced bytes, a crash may drop them", [&] {
 		filesystem fs;
 		fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
 		CHECK(fs.sync_call_at(ff::sync_site::file) == ff::sync_call::fsync);
-		CHECK(fs.sync_call_at(ff::sync_site::data) == ff::sync_call::fsync);
+		CHECK(fs.sync_call_at(ff::sync_site::data) == ff::sync_call::barrier_fsync);
 		CHECK(fs.sync_call_at(ff::sync_site::directory) == ff::sync_call::fsync);
 		for (bool data : {false, true}) {
 			CHECK(synced_then_crashed(ff::flush_mode::plain, ff::sync_platform::macos, 0, data, true) == 'n');

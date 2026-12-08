@@ -4,6 +4,17 @@ All notable changes to `faultlab`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the library has no releases, so
 entries are dated.
 
+## 2026-12-08
+
+### Changed
+
+- **macOS plain `sync_data` is a barrier in the model.** `call_for(sync_site::data,
+  flush_mode::plain, sync_platform::macos)` is `barrier_fsync`, as completion's `sync_call` issues
+  it (D198). A plain `File::sync_data` pushes the file's synced bytes and closes an ordering
+  epoch, so a crash keeps a later write only with the turn before it; it still persists nothing.
+  Every other row of the table is unchanged. See
+  [docs/mechanisms/crash-model.md](docs/mechanisms/crash-model.md#plain-and-full-syncs).
+
 ## 2026-12-01
 
 ### Added
