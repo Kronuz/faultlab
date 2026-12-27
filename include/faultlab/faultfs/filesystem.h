@@ -194,6 +194,14 @@ public:
 		return call_at(site);
 	}
 
+	// Whether a sync leaves its bytes only in the drive's cache, so they are durable after
+	// flush_device(): the file site's call does not persist (macOS plain). completion's
+	// syncs_need_device_flush by this model's table.
+	bool syncs_need_device_flush() const {
+		std::lock_guard lock(mu_);
+		return !persists(call_at(sync_site::file), platform_);
+	}
+
 	// Power loss: rebuilds the state storage could hold, chosen by `seed` and `policy`; every open
 	// handle becomes stale, owner locks and leases are released and shared mappings detach.
 	void crash(std::uint64_t seed, crash_policy policy = {}) {

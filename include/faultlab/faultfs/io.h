@@ -205,6 +205,10 @@ public:
 		if (f) { detail::fail(f->error, "faultfs flush_device"); }
 	}
 
+	// The filesystem's answer (filesystem::syncs_need_device_flush), so a caller that skips the
+	// flush in full mode skips it here too.
+	bool syncs_need_device_flush() const noexcept override { return fs_->syncs_need_device_flush(); }
+
 protected:
 	// owner.lock (file), the directory (directory), or both; busy is EWOULDBLOCK in every mode.
 	// Creating owner.lock is logged as a create, but is no mutation and meets no fault rule.

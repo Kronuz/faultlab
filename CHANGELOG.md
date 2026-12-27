@@ -4,6 +4,18 @@ All notable changes to `faultlab`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the library has no releases, so
 entries are dated.
 
+## 2026-12-26
+
+### Added
+
+- **`syncs_need_device_flush` in the model.** `filesystem::syncs_need_device_flush()` is
+  `!persists(call_at(sync_site::file), platform_)`: true for macOS plain only, as completion's
+  `syncs_need_device_flush(FlushMode, SyncPlatform)`, and `io::syncs_need_device_flush()` forwards
+  to it, so a journal test on `fl::io` takes the no-flush path in full mode exactly where the real
+  `PosixIO` would. The recorder forwards the query to its real IO. The completion pin moves to
+  completion:202429c; `test/model_test.cc` checks the answer against completion's for every mode
+  and platform.
+
 ## 2026-12-08
 
 ### Changed

@@ -11,6 +11,8 @@
 #endif
 #include "faultlab/faultfs.h"
 
+#include "completion/posix_sync.h"
+
 #include "check.h"
 
 #include <functional>
@@ -463,6 +465,28 @@ int main() {
 			CHECK(ff::persists(call::full_fsync, platform));
 			CHECK(!ff::persists(call::barrier_fsync, platform));
 		}
+	});
+	run("syncs_need_device_flush equals completion's for every mode and platform", [] {
+		for (auto platform : {ff::sync_platform::macos, ff::sync_platform::linux_kernel, ff::sync_platform::other}) {
+			for (auto mode : {ff::flush_mode::full, ff::flush_mode::plain}) {
+				const j::SyncPlatform want_platform = platform == ff::sync_platform::macos ? j::SyncPlatform::macos
+					: platform == ff::sync_platform::linux_kernel ? j::SyncPlatform::linux_kernel : j::SyncPlatform::other;
+				const j::FlushMode want_mode = mode == ff::flush_mode::full ? j::FlushMode::full : j::FlushMode::plain;
+				filesystem fs;
+				fs.set_flush_mode(mode, platform);
+				const io disk(fs);
+				const j::IO& seam = disk;
+				const bool want = j::syncs_need_device_flush(want_mode, want_platform);
+				CHECK(fs.syncs_need_device_flush() == want);
+				CHECK(seam.syncs_need_device_flush() == want);
+			}
+		}
+		// The one case that needs the flush: macOS plain.
+		filesystem plain;
+		plain.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+		CHECK(plain.syncs_need_device_flush());
+		filesystem full;  // the default mode: every sync persists
+		CHECK(!full.syncs_need_device_flush());
 	});
 	run("macOS plain sync_data (F_BARRIERFSYNC): a turn's write survives a cut only with every earlier turn's", [] {
 		// Two turns of one file, then a write to another file: a later write never survives

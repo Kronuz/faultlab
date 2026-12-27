@@ -87,6 +87,12 @@ file renamed after its push is under one name or the other. In full mode every s
 flushes the device, so with nothing pushed a flush changes nothing; pushes left by an earlier plain
 phase are settled.
 
+`io::syncs_need_device_flush()` is completion's `IO::syncs_need_device_flush()`: whether a sync may
+leave its writes only in the drive's cache, so they are durable after `flush_device()`. The model
+answers `!persists(call_at(sync_site::file), platform)` under the filesystem's lock: true for macOS
+plain, false for macOS full, Linux and elsewhere, the same table as completion's
+`syncs_need_device_flush` (`model_test`'s "syncs_need_device_flush equals completion's").
+
 ## What `crash` draws, in order
 
 1. **Epochs.** One coin per ordering point, in order, until the first lost one: the epochs before
