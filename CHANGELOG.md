@@ -8,13 +8,15 @@ entries are dated.
 
 ### Fixed
 
-- **A failed sync with `keep` measures against the newest pushed bytes.** In macOS plain mode a
-  failed `File::sync` with `fault::keep` lost every page that differed from the durable bytes and
-  read it back as them, though an earlier plain sync had pushed newer bytes (`staged.back()`) that
-  a crash may keep, and it marked the file clean so a crash that kept the ordering point dropped
-  them. It now loses only the pages that differ from the newest staged bytes (else the durable
-  ones, as before) and stays dirty while staged bytes await their point, as `drop_unstaged` does.
-  Full mode is unchanged. `test/model_test.cc` checks it by value.
+- **A failed sync with `keep` measures against the newest ordered bytes.** A failed `File::sync`
+  with `fault::keep` lost every page that differed from the durable bytes and read it back as
+  them, though a plain sync (macOS) or an ordering point (`order_files_and_directory`, every mode
+  and platform) had staged newer bytes (`staged.back()`) that a crash may keep, and it marked the
+  file clean so a crash that kept the ordering point dropped them. It now loses only the pages
+  that differ from the newest staged bytes (else the durable ones, as before) and stays dirty
+  while staged bytes differ from the durable ones. A file with nothing staged behaves as before;
+  one with staged bytes, in full mode too, now keeps them reachable after the fault. Checked by
+  value in `test/model_test.cc`, for macOS plain and for every mode after an ordering point.
 
 ### Added
 

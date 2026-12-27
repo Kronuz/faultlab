@@ -562,6 +562,45 @@ int main() {
 			}
 		}
 	});
+	// An ordering point stages in every mode and platform, so a keep fault after one measures
+	// against the ordered bytes there too.
+	run("a failed sync with keep after an ordering point keeps the ordered bytes reachable, in every mode", [] {
+		struct row {
+			ff::flush_mode mode;
+			ff::sync_platform platform;
+		};
+		const std::string o(8192, 'o'), a(8192, 'a'), b(4096, 'b');
+		for (const row r : {row{ff::flush_mode::full, ff::sync_platform::linux_kernel}, row{ff::flush_mode::plain, ff::sync_platform::linux_kernel}, row{ff::flush_mode::full, ff::sync_platform::macos}}) {
+			for (std::uint64_t seed = 0; seed < 24; ++seed) {
+				for (const int later : {0, 1, 2}) {  // 0: crash whole, 1: crash by coin, 2: a successful sync, then crash by coin
+					filesystem fs;
+					io d(fs);
+					auto f = d.create_exclusive("f");
+					f->write_at(0, o);
+					f->sync();
+					d.sync_directory();
+					fs.set_flush_mode(r.mode, r.platform);
+					f->write_at(0, a);
+					j::File* files[] = {f.get()};
+					d.order_files_and_directory(files);  // stages `a`
+					f->write_at(0, b);  // page 0 differs from the ordered bytes; page 1 does not
+					fs.add_fault({op::sync, 1, EIO, false, true});
+					CHECK_ERRNO(f->sync(), EIO);
+					CHECK(fs.view("f") == b + a.substr(0, 4096));
+					if (later == 2) { f->sync(); }
+					if (later == 0) {
+						fs.crash(seed, {.epochs = ff::epoch_pick::all, .sectors = ff::sector_pick::fresh});
+					} else {
+						fs.crash(seed);
+					}
+					const std::string v(fs.view("f"));
+					CHECK(v.size() == 8192);
+					for (std::size_t at = 0; at + 512 <= v.size(); at += 512) { CHECK(v[at] == 'a' || v[at] == 'o'); }  // never `b`
+					if (later != 1) { CHECK(v == a); }
+				}
+			}
+		}
+	});
 	run("macOS F_FULLFSYNC (full): every crash keeps the synced bytes", [&] {
 		filesystem fs;
 		fs.set_flush_mode(ff::flush_mode::full, ff::sync_platform::macos);
