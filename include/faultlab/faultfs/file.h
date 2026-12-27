@@ -230,7 +230,7 @@ private:
 			if (f->after) { effect(); }
 			if (f->keep && !f->after) {
 				node_->lose_unsynced();
-				node_->dirty = !node_->staged.empty();  // every pushed epoch still awaits its point
+				node_->dirty = !node_->staged.empty() && node_->staged.back().second != node_->durable;  // pushed bytes still await a point
 			} else {
 				node_->drop_unstaged();
 				fs_->refresh(*node_, 0, node_->current.size());
