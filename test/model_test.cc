@@ -536,6 +536,32 @@ int main() {
 			CHECK(seen.count('n') && seen.count('o'));  // both outcomes: kept and dropped
 		}
 	});
+	run("macOS plain: a failed sync with keep loses only the pages that differ from the pushed bytes", [] {
+		const std::string o(8192, 'o'), a(8192, 'a'), b(4096, 'b');
+		for (std::uint64_t seed = 0; seed < 24; ++seed) {
+			for (const bool whole : {true, false}) {
+				filesystem fs;
+				io d(fs);
+				auto f = d.create_exclusive("f");
+				f->write_at(0, o);
+				f->sync();
+				d.sync_directory();
+				fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+				f->write_at(0, a);
+				f->sync_data();  // pushes `a` and orders it
+				f->write_at(0, b);  // page 0 differs from the pushed bytes; page 1 does not
+				fs.add_fault({op::sync, 1, EIO, false, true});
+				CHECK_ERRNO(f->sync(), EIO);
+				CHECK(fs.view("f") == b + a.substr(0, 4096));  // kept, readable
+				fs.crash(seed, {.epochs = whole ? ff::epoch_pick::all : ff::epoch_pick::coin, .sectors = whole ? ff::sector_pick::fresh : ff::sector_pick::coin});
+				const std::string v(fs.view("f"));
+				CHECK(v.size() == 8192);
+				// The ordered bytes `a` are reachable whole, and no sector is ever `b` (written after the point).
+				for (std::size_t at = 0; at + 512 <= v.size(); at += 512) { CHECK(v[at] == 'a' || v[at] == 'o'); }
+				if (whole) { CHECK(v == a); }
+			}
+		}
+	});
 	run("macOS F_FULLFSYNC (full): every crash keeps the synced bytes", [&] {
 		filesystem fs;
 		fs.set_flush_mode(ff::flush_mode::full, ff::sync_platform::macos);
