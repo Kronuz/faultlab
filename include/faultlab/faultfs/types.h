@@ -127,12 +127,16 @@ struct inode {
 	std::uint64_t refs = 0;  // the current names, durable names and logged ops naming it
 	std::uint64_t counted = 0;  // its share of filesystem::used(), as last accounted
 
-	// What a flush makes durable: the current bytes, the lost pages keeping their durable ones
-	// (zeros past the durable size).
+	// The newest bytes a crash cannot take back: what the ordering points staged last, else the
+	// durable ones.
+	const std::string& base() const { return staged.empty() ? durable : staged.back().second; }
+	// What a flush makes durable: the current bytes, the lost pages keeping their base ones (zeros
+	// past the base size).
 	std::string flushed() const {
 		std::string out = current;
+		const std::string& kept = base();
 		for (std::uint64_t p : lost) {
-			for (std::uint64_t at = p * page; at < std::min<std::uint64_t>((p + 1) * page, out.size()); ++at) { out[at] = at < durable.size() ? durable[at] : '\0'; }
+			for (std::uint64_t at = p * page; at < std::min<std::uint64_t>((p + 1) * page, out.size()); ++at) { out[at] = at < kept.size() ? kept[at] : '\0'; }
 		}
 		return out;
 	}
@@ -169,11 +173,12 @@ struct inode {
 			if (auto it = unmapped.find(size / sector); it != unmapped.end()) { it->second.resize(std::min<std::uint64_t>(it->second.size(), size % sector)); }
 		}
 	}
-	// A failed sync with `keep`: every page that differs from the durable bytes is lost.
+	// A failed sync with `keep`: every page that differs from the base bytes is lost.
 	void lose_unsynced() {
+		const std::string& kept = base();
 		for (std::uint64_t at = 0; at < current.size(); at += page) {
 			const std::uint64_t n = std::min<std::uint64_t>(page, current.size() - at);
-			if (at + n > durable.size() || std::memcmp(current.data() + at, durable.data() + at, n) != 0) { lost.insert(at / page); }
+			if (at + n > kept.size() || std::memcmp(current.data() + at, kept.data() + at, n) != 0) { lost.insert(at / page); }
 		}
 	}
 	// The bytes as of ordering point `epoch`: a later write never survives without that epoch.
