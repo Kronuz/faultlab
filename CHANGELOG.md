@@ -4,6 +4,19 @@ All notable changes to `faultlab`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the library has no releases, so
 entries are dated.
 
+## 2026-12-27
+
+### Fixed
+
+- **A failed sync keeps every staged epoch reachable.** After a failed `File::sync`, the file's
+  dirty flag came from the newest staged entry alone (`fault::keep`: staged bytes differing from
+  the durable ones; a drop: current bytes differing from them). With the newest entry equal to
+  the durable bytes and an older one different (macOS plain: `x`, `sync_data`, `o`, `sync_data`,
+  then the failure), the file went clean and a crash could no longer keep epoch 0's `x`, which it
+  could without the fault. The file now stays dirty while anything is staged, so a failed sync
+  allows the crash images the same history allows without it. Checked by value in
+  `test/faultfs_test.cc`, for keep and drop faults.
+
 ## 2026-12-26
 
 ### Fixed

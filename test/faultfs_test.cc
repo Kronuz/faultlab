@@ -397,6 +397,65 @@ int main() {
 			}
 		}
 	});
+	// macOS plain: `x` then `o` each pushed and ordered by a sync_data (epochs 0 and 1), `o` already
+	// durable. A failed sync loses only unsynced bytes, so every pushed epoch stays reachable as
+	// without the fault: epoch 0 whole (`x`), epoch 1 lost; epoch 0 kept and epoch 1 torn into it.
+	run("a failed sync keeps every pushed epoch reachable, behind a newest one equal to the durable bytes", [] {
+		const std::string o = bytes(8192, 'o'), x = bytes(8192, 'x'), b = bytes(4096, 'b');
+		const std::array<ff::crash_policy, 4> policies{{
+			{},
+			{.epochs = ff::epoch_pick::none, .sectors = ff::sector_pick::fresh},  // epoch 0 lost: its bytes whole
+			{.epochs = ff::epoch_pick::all, .sectors = ff::sector_pick::fresh},  // both epochs kept
+			{.epochs = ff::epoch_pick::none, .sectors = ff::sector_pick::old},  // nothing kept
+		}};
+		// Per fault kind (0 none, 1 keep, 2 drop) and whether a write follows the last push, the
+		// crash images of every policy and seed.
+		auto images = [&](int kind, bool write_after) {
+			std::vector<std::string> out;
+			for (const auto& policy : policies) {
+				for (std::uint64_t seed = 0; seed < 64; ++seed) {
+					ff::filesystem fs;
+					ff::io io(fs);
+					auto f = io.create_exclusive("f");
+					f->write_at(0, o);
+					f->sync();
+					io.sync_directory();
+					fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+					f->write_at(0, x);
+					f->sync_data();  // epoch 0: pushes `x`
+					f->write_at(0, o);
+					f->sync_data();  // epoch 1: pushes `o`, the durable bytes again
+					if (write_after) { f->write_at(0, b); }
+					if (kind) {
+						fs.add_fault({ff::op::sync, 1, EIO, false, kind == 1});
+						CHECK_ERRNO(f->sync(), EIO);
+					}
+					// Reads see the pushed bytes, or with keep the cached ones.
+					CHECK(fs.view("f") == (write_after && kind != 2 ? b + o.substr(4096) : o));
+					fs.crash(seed, policy);
+					out.emplace_back(fs.view("f"));
+				}
+			}
+			return out;
+		};
+		const auto plain = images(0, false);
+		for (const int kind : {1, 2}) {
+			for (const bool write_after : {false, true}) {
+				const auto got = images(kind, write_after);
+				if (!write_after) { CHECK(got == plain); }  // the fault changed no crash image
+				bool mixed = false;
+				for (std::size_t i = 0; i < got.size(); ++i) {
+					const std::size_t policy = i / 64;
+					CHECK(got[i].size() == 8192);
+					for (std::size_t at = 0; at < 8192; at += 512) { CHECK(got[i][at] == 'x' || got[i][at] == 'o'); }  // never `b`
+					if (policy == 1) { CHECK(got[i] == x); }  // epoch 0 whole, as without the fault
+					if (policy == 2 || policy == 3) { CHECK(got[i] == o); }
+					mixed = mixed || (got[i].find('x') != std::string::npos && got[i].find('o') != std::string::npos);
+				}
+				CHECK(mixed);  // a coin tears `x` into `o` sector by sector
+			}
+		}
+	});
 	run("a sync failing after its effect on a file its point did not stage (at_mark) keeps the flushed bytes", [] {
 		const std::string a = bytes(1024, 'a'), b = bytes(1024, 'b');
 		for (std::uint64_t seed = 0; seed < 32; ++seed) {

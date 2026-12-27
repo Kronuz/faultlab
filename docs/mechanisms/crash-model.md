@@ -64,7 +64,9 @@ prefers at one epoch, so a crash cut at that point may keep the later write. A p
 sync changes nothing. Nothing settles until a full sync or a `flush_device` flushes the device, which settles every
 push and every staged epoch; in plain mode on macOS the epochs and their staged copies
 accumulate until a crash. A failed plain sync drops the unsynced bytes and reads back what the
-drive holds, the last push.
+drive holds, the last push; it un-pushes nothing, so every pushed epoch stays reachable to a crash as
+without the fault, whatever the newest push holds (an older push may differ from it and from the
+durable bytes).
 
 A plain `File::sync_data` on macOS is F_BARRIERFSYNC, as completion issues it (D198): one call per
 turn that pushes the file's synced bytes, as a plain fsync does, then closes an ordering epoch

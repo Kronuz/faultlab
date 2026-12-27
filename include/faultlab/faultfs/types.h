@@ -209,7 +209,7 @@ struct inode {
 		current = staged.empty() ? durable : staged.back().second;
 		lost.clear();
 		unmapped.clear();
-		dirty = current != durable;
+		dirty = !staged.empty();  // each staged epoch stays reachable, whatever the newest holds
 	}
 	// Stages `bytes` ahead of the changes after ordering point `epoch`, over what it staged before.
 	void stage(std::size_t epoch, std::string bytes) {
