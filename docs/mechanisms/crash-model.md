@@ -77,6 +77,30 @@ file's turns: a later turn's bytes survive only with every earlier turn's, and t
 drops may be torn (`model_test`, "macOS plain sync_data (F_BARRIERFSYNC)"). A sync that fails
 before its effect closes no epoch; one that fails after it has closed one, like any sync's effect.
 
+## A failed ordering point
+
+`order_files_and_directory` opens its point when its call starts and checks its fault rule when
+the call ends, so other threads' points open, fail and settle in between. Each point has an
+identity no later point reuses (`filesystem::open_mark`), and its epoch is its index in `marks_`
+now (`epoch_of`). A call that fails before its effect, having staged none of its files, drops its
+point: the crash model then reads as a run in which the point never happened.
+
+| Event | `marks_` | Inode records (`staged`, `at_mark`) | `epoch_of` answers |
+|---|---|---|---|
+| A point opens (a call starts; a barrier) | appends {log end, new id} | `order_pushed`: each push staged at its epoch records its bytes there, if written since | its index |
+| A write | | `note_write`: its bytes before the write, at the newest epoch, once per point | |
+| A push | | staged at `marks_.size()`, the next point's epoch | |
+| A settle (full sync, durable directory sync, device flush) | cleared | staged bytes settle, `at_mark` clears | `marks_.size()`: gone |
+| Its call fails before its effect, nothing staged (`drop_mark`) | erased; later points move down an epoch | `inode::forget`: its pushes wait for the next point, with their bytes at it; its bytes at the point go to the previous point if that one recorded none; later epochs move down | gone; a later point, its new index |
+| A dropped or settled point's call fails | unchanged | unchanged | gone |
+| Its call returns, or fails after its effect or having staged | kept | | its index |
+| A crash | cleared | cleared | gone |
+
+`model_test`'s drop oracle checks this against a reference run: up to three points in flight, every
+check order, every failing subset, crash outcomes enumerated over every coin sequence. One case
+stays out: a full sync in a point's call, before the point fails, has already made the names logged
+before the point durable, and no drop takes a settle back.
+
 ## Device flush
 
 `io::flush_device()` is completion's `IO::flush_device()`: a device cache flush in any flush mode,
