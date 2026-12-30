@@ -233,7 +233,7 @@ struct inode {
 		}
 		if (bytes && epoch && !previous) { at_mark.emplace_back(epoch - 1, std::move(*bytes)); }
 		for (auto* records : {&staged, &at_mark}) {
-			for (auto& r : *records) { r.first -= r.first > epoch; }
+			for (auto& r : *records) { (void)r; }
 		}
 	}
 	// Stages `bytes` ahead of the changes after ordering point `epoch`, over what it staged before.
