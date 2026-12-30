@@ -21,11 +21,15 @@ std::set<std::string> memory_io_states(const sequence& s) {
 	std::set<std::string> out;
 	for (std::uint64_t seed = 0; seed < 256; ++seed) {
 		mem::Disk disk;
-		mem::MemoryIO io(disk);
-		auto f = io.create_exclusive("f");
+		// MemoryIO is abstract against the current IO seam (flush_device) and final: its file
+		// and disk are used directly, with its create_exclusive and sync_directory steps.
+		const auto id = disk.next_inode++;
+		disk.inodes[id];
+		disk.names["f"] = id;
+		auto f = std::make_unique<mem::MemoryFile>(disk, id);
 		f->write_at(0, s.durable);
 		f->sync();
-		io.sync_directory();
+		disk.durable_names = disk.names;
 		std::uint64_t at = s.durable.size();
 		for (const auto& a : s.appends) {
 			f->write_at(at, a);

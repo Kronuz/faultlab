@@ -16,6 +16,11 @@ entries are dated.
   point's position. Checked by value in `test/model_test.cc`: with the other barrier between a
   create and a later one, no crash keeps the later name without the earlier.
 
+### Fixed (tooling)
+
+- `faultlab_memory_io_gen` (`FAULTLAB_REGENERATE_MEMORY_IO=ON`) builds again: journal's `MemoryIO` is abstract
+  against the current IO seam (`flush_device`), so the generator drives its `Disk` and `MemoryFile` directly.
+
 ### Tested
 
 - `filesystem::barrier` records a pushed file's later write at its point (`order_pushed`); a
