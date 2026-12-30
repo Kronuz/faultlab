@@ -328,7 +328,7 @@ private:
 	// every later change, as order_files_and_directory's does. Nothing persists.
 	void barrier(detail::inode& node) {
 		push(node);
-		open_mark();
+		marks_.push_back({log_.size(), ++mark_ids_});
 	}
 	// An ordering point at the log's end, ordering what the files pushed before it; returns its
 	// identity, which no later point reuses, after a settle's clear_marks either.
