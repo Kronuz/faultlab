@@ -467,7 +467,6 @@ private:
 	// read as a run without it would have kept them (inode::forget). One a settle cleared is gone.
 	void drop_mark(std::uint64_t id) {
 		const std::size_t epoch = epoch_of(id);
-		if (epoch == marks_.size()) { return; }
 		marks_.erase(marks_.begin() + std::ptrdiff_t(epoch));
 		for (auto& [_, node] : inodes_) { node->forget(epoch, epoch < marks_.size()); }
 	}
