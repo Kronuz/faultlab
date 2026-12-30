@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -76,15 +77,21 @@ std::set<std::string> reachable(const filesystem& fs, const std::function<std::s
 
 // The drop oracle: `n` ordering points on sequenced threads, each one's open and check an event
 // in any interleaving (opens in order, each check after its open), an op after each open and,
-// optionally, after each check; the `fail` subset fails before its effect. A dropped point must
-// leave the crash model as if it never happened: the reachable outcomes equal those of the same
-// ops run in sequence with only the kept points.
+// optionally, after each check; the `fail` subset fails before its effect, at its directory check
+// or in a listed file's stage. A failed point that staged nothing must leave the crash model as if
+// it never happened, and one that staged as if it returned: the reachable outcomes equal those of
+// the same ops run in sequence with only the kept points.
 namespace drop_oracle {
 
 // The op after each event: even and odd create every time and write every other time; split
 // writes every other time and pushes, with no write since, in between.
 enum class kind { name, write, push, mixed, even, odd, split };
 const char* const kind_names[] = {"name", "write", "push", "mixed", "even", "odd", "split"};
+
+// How the failing points fail: at the directory check, listing nothing (dir) or h, staged first
+// (dir_h); or in the stage of g, listed after h if stage_h (stage).
+enum class how { dir, dir_h, stage };
+const char* const how_names[] = {"dir", "dir_h", "stage"};
 
 struct config {
 	int n;
@@ -97,6 +104,12 @@ struct config {
 	int tail;  // after them: 0 nothing, 1 a create and a write, 2 an ordering point and then those
 	ff::flush_mode mode;
 	bool barrier;  // the kept points are sync_data on g (F_BARRIERFSYNC), else ordering points
+	how by;
+	bool fails(int i) const { return fail >> i & 1; }
+	// Whether point i lists h: a kept one if stage_h, a failing one if it fails otherwise than dir.
+	bool lists_h(int i) const { return stage_h && (!fails(i) || by != how::dir); }
+	// Whether point i runs in the reference: one that staged before it failed returned, in effect.
+	bool kept(int i) const { return !fails(i) || lists_h(i); }
 	std::string str() const {
 		std::string s = "n=" + std::to_string(n) + " events=";
 		for (int e : events) { s += (e < n ? "o" : "c") + std::to_string(e % n); }
@@ -104,12 +117,28 @@ struct config {
 		for (int i = 0; i < n; ++i) { s += (fail >> i & 1) ? 'F' : '.'; }
 		s += std::string(" op=") + kind_names[int(k)] + (check_ops ? " checkops" : "") + (stage_h ? " stage_h" : "") + (pre_push ? " prepush" : "") + " tail=" + std::to_string(tail);
 		s += mode == ff::flush_mode::plain ? " plain" : " full";
-		return s + (barrier ? " kept=sync_data" : " kept=order");
+		return s + (barrier ? " kept=sync_data" : " kept=order") + " how=" + how_names[int(by)];
 	}
 	// A full sync in a point's call, before the point fails, settles the names logged before the
 	// point, and no drop takes a settle back (docs/mechanisms/crash-model.md, "A failed ordering
 	// point"): a mixed op in full mode, a failing point after the first.
 	bool settles_names() const { return k == kind::mixed && mode == ff::flush_mode::full && (fail >> 1) != 0; }
+	// What the reference runs, the key its outcomes are memoized by: per event, whether a point
+	// runs and whether an op follows, then what the points and ops are.
+	std::string reference() const {
+		std::string s;
+		for (int j = 0; j < 2 * n; ++j) {
+			const int e = events[std::size_t(j)];
+			s += e < n && kept(e) ? (lists_h(e) ? 'H' : 'P') : '-';
+			s += e < n || check_ops ? 'o' : '-';
+		}
+		s += char('0' + int(k));
+		s += stage_h ? 'h' : '-';
+		s += pre_push ? 'p' : '-';
+		s += char('0' + tail);
+		s += mode == ff::flush_mode::plain ? 'l' : 'f';
+		return s + (barrier ? 'b' : 'o');
+	}
 };
 
 struct world {
@@ -173,7 +202,7 @@ void tail(world& w, const config& c) {
 }
 
 // Point i's thread opens its point at event open_at[i], runs the op after it, and checks at
-// event check_at[i]; the kept ones list h if stage_h.
+// event check_at[i], listing h as lists_h says, then g if it fails in a stage.
 bool in_flight(world& w, const config& c) {
 	setup(w, c);
 	std::vector<int> open_at(std::size_t(c.n)), check_at(std::size_t(c.n));
@@ -181,13 +210,15 @@ bool in_flight(world& w, const config& c) {
 		const int e = c.events[std::size_t(j)];
 		(e < c.n ? open_at : check_at)[std::size_t(e % c.n)] = j;
 	}
-	auto ordering = [&](int i) { return (c.fail >> i & 1) || !c.barrier; };
-	// Rules stop at the first that fires, so the k-th failing check, call c_k, has nth c_k - k.
+	auto ordering = [&](int i) { return c.fails(i) || !c.barrier; };
+	const bool in_stage = c.by == how::stage;
+	// Rules stop at the first that fires, so the k-th failing check, call c_k, has nth c_k - k. A
+	// point failing in a stage never reaches its check; its rule is armed as its stage starts.
 	int call = 0, failing = 0;
 	for (int e : c.events) {
-		if (e < c.n || !ordering(e - c.n)) { continue; }
+		if (e < c.n || !ordering(e - c.n) || (in_stage && c.fails(e - c.n))) { continue; }
 		++call;
-		if (c.fail >> (e - c.n) & 1) { w.fs.add_fault({op::sync_directory, std::uint64_t(call - failing++), EIO}); }
+		if (c.fails(e - c.n)) { w.fs.add_fault({op::sync_directory, std::uint64_t(call - failing++), EIO}); }
 	}
 	std::mutex m;
 	std::condition_variable cv;
@@ -220,9 +251,11 @@ bool in_flight(world& w, const config& c) {
 					op_after(w, c, o);
 					advance();
 					wait_for(k);
+					if (in_stage && c.fails(i)) { w.fs.add_fault({op::sync, c.lists_h(i) ? 2u : 1u, EIO}); }  // g's stage, after h's
 				};
 				std::vector<j::File*> listed{&window};
-				if (c.stage_h && !(c.fail >> i & 1)) { listed.push_back(w.h.get()); }
+				if (c.lists_h(i)) { listed.push_back(w.h.get()); }
+				if (in_stage && c.fails(i)) { listed.push_back(w.g.get()); }
 				try {
 					w.d.order_files_and_directory(listed);
 				} catch (const std::system_error&) { threw[std::size_t(i)] = 1; }
@@ -233,7 +266,7 @@ bool in_flight(world& w, const config& c) {
 	}
 	for (auto& t : threads) { t.join(); }
 	bool ok = true;
-	for (int i = 0; i < c.n; ++i) { ok = ok && bool(threw[std::size_t(i)]) == bool(c.fail >> i & 1); }
+	for (int i = 0; i < c.n; ++i) { ok = ok && bool(threw[std::size_t(i)]) == c.fails(i); }
 	tail(w, c);
 	return ok;
 }
@@ -243,12 +276,12 @@ void without_failed(world& w, const config& c) {
 	setup(w, c);
 	for (int j = 0; j < 2 * c.n; ++j) {
 		const int e = c.events[std::size_t(j)];
-		if (e < c.n && !(c.fail >> e & 1)) {
-			if (c.barrier) {
+		if (e < c.n && c.kept(e)) {
+			if (c.barrier && !c.fails(e)) {
 				w.g->sync_data();
 			} else {
 				std::vector<j::File*> listed;
-				if (c.stage_h) { listed.push_back(w.h.get()); }
+				if (c.lists_h(e)) { listed.push_back(w.h.get()); }
 				w.d.order_files_and_directory(listed);
 			}
 		}
@@ -283,11 +316,21 @@ std::set<std::string> data_of(const std::set<std::string>& outcomes) {
 	return out;
 }
 
-// Every config up to `max_n` points; prints the first differences, returns their count. Where a
-// full sync settles names before a failing point (settles_names), only the data must match.
-int differences(int max_n) {
+// FNV-1a: a shard holds the same configs on every platform.
+std::uint64_t fnv(const std::string& s) {
+	std::uint64_t h = 14695981039346656037ull;
+	for (const char ch : s) { h = (h ^ std::uint8_t(ch)) * 1099511628211ull; }
+	return h;
+}
+
+// Every config up to three points whose reference falls in `shard` of `shards` (by its hash, so
+// each reference runs once); prints the first differences, returns their count. Where a full
+// sync settles names before a failing point (settles_names), only the data must match.
+int differences(unsigned shard, unsigned shards) {
 	int configs = 0, differ = 0, names_only = 0;
-	for (int n = 1; n <= max_n; ++n) {
+	int by_how[3] = {};
+	std::map<std::string, std::set<std::string>> references;
+	for (int n = 1; n <= 3; ++n) {
 		std::vector<std::vector<int>> all;
 		std::vector<int> cur;
 		schedules(n, cur, 0, 0, all);
@@ -300,26 +343,38 @@ int differences(int max_n) {
 								for (int t = 0; t < 3; ++t) {
 									for (auto [mode, barrier] : {std::pair{ff::flush_mode::full, false}, std::pair{ff::flush_mode::plain, false}, std::pair{ff::flush_mode::plain, true}}) {
 										if (stage_h && (mode == ff::flush_mode::full || barrier)) { continue; }  // a full sync settles h before any stage
-										const config c{n, events, fail, k, check_ops, stage_h, pre_push, t, mode, barrier};
-										++configs;
-										world a, b;
-										if (!in_flight(a, c)) {
-											std::fprintf(stderr, "%s: a point's call failed otherwise than its fault\n", c.str().c_str());
-											++differ;
-											continue;
+										for (how by : {how::dir, how::dir_h, how::stage}) {
+											if (by != how::dir && (!fail || (by == how::dir_h && !stage_h))) { continue; }  // the same config as dir
+											const config c{n, events, fail, k, check_ops, stage_h, pre_push, t, mode, barrier, by};
+											const std::string key = c.reference();
+											if (fnv(key) % shards != shard) { continue; }
+											++configs;
+											++by_how[int(by)];
+											world a;
+											if (!in_flight(a, c)) {
+												std::fprintf(stderr, "%s: a point's call failed otherwise than its fault\n", c.str().c_str());
+												++differ;
+												continue;
+											}
+											auto [ref, fresh] = references.try_emplace(key);
+											if (fresh) {
+												world b;
+												without_failed(b, c);
+												ref->second = reachable(b.fs, outcome);
+											}
+											const auto got = reachable(a.fs, outcome);
+											const auto& want = ref->second;
+											if (got == want) { continue; }
+											if (c.settles_names() && data_of(got) == data_of(want)) {
+												++names_only;
+												continue;
+											}
+											if (++differ > 8) { continue; }
+											std::string extra, missing;
+											for (const auto& o : got) { extra += want.count(o) ? "" : " [" + o + "]"; }
+											for (const auto& o : want) { missing += got.count(o) ? "" : " [" + o + "]"; }
+											std::fprintf(stderr, "%s: model only%s; reference only%s\n", c.str().c_str(), extra.c_str(), missing.c_str());
 										}
-										without_failed(b, c);
-										const auto got = reachable(a.fs, outcome), want = reachable(b.fs, outcome);
-										if (got == want) { continue; }
-										if (c.settles_names() && data_of(got) == data_of(want)) {
-											++names_only;
-											continue;
-										}
-										if (++differ > 8) { continue; }
-										std::string extra, missing;
-										for (const auto& o : got) { extra += want.count(o) ? "" : " [" + o + "]"; }
-										for (const auto& o : want) { missing += got.count(o) ? "" : " [" + o + "]"; }
-										std::fprintf(stderr, "%s: model only%s; reference only%s\n", c.str().c_str(), extra.c_str(), missing.c_str());
 									}
 								}
 							}
@@ -329,7 +384,7 @@ int differences(int max_n) {
 			}
 		}
 	}
-	std::printf("drop oracle: %d configs, %d differ (%d settled names before a failing point, data equal)\n", configs, differ, names_only);
+	std::printf("drop oracle shard %u/%u: %d configs (dir %d, dir_h %d, stage %d), %zu references, %d differ (%d settled names before a failing point, data equal)\n", shard, shards, configs, by_how[0], by_how[1], by_how[2], references.size(), differ, names_only);
 	return differ;
 }
 
@@ -337,9 +392,25 @@ int differences(int max_n) {
 
 }  // namespace
 
-int main() {
+// No argument: every case and the whole drop oracle. `cases`: every case but the oracle.
+// `oracle K N`: the oracle's shard K of N alone (CMakeLists.txt runs each as its own test).
+int main(int argc, char** argv) {
 	using faultlab_test::run;
 	std::setvbuf(stdout, nullptr, _IOLBF, 0);  // each case's line out before a crash in the next
+	const std::string mode = argc > 1 ? argv[1] : "";
+	const auto oracle = [](unsigned shard, unsigned shards) {
+		run("a dropped ordering point leaves the crash model as if it never happened: up to three in flight, every interleaving of opens, checks and ops, every failing subset, failing at the check or in a stage", [&] {
+			CHECK(drop_oracle::differences(shard, shards) == 0);
+		});
+	};
+	if (mode == "oracle" && argc == 4) {
+		oracle(unsigned(std::stoul(argv[2])), unsigned(std::stoul(argv[3])));
+		return faultlab_test::verdict();
+	}
+	if (!mode.empty() && mode != "cases") {
+		std::fprintf(stderr, "usage: %s [cases | oracle K N]\n", argv[0]);
+		return 2;
+	}
 
 	run("synced data and a synced directory survive every crash", [] {
 		for (std::uint64_t seed = 0; seed < 50; ++seed) {
@@ -1074,8 +1145,32 @@ int main() {
 		}
 		CHECK(seen == (std::set<std::string>{"", "a", "ab"}));
 	});
-	run("a dropped ordering point leaves the crash model as if it never happened: up to three in flight, every interleaving of opens, checks and ops, every failing subset", [] {
-		CHECK(drop_oracle::differences(3) == 0);
+	if (mode.empty()) { oracle(0, 1); }
+	run("a listed file's stage holds the point's bytes for it: a write in the call after the point opened replaces the bytes the point recorded at its open", [] {
+		// h pushed, written again (order_pushed records that write at the point), then written in
+		// the call: as if that last write came before the point, which records and stages it.
+		auto h_bytes = [](filesystem& fs) { return exists(fs, "h") ? drop_oracle::sectors(fs, "h") : "-"; };
+		std::set<std::string> outcomes[2];
+		for (bool in_call : {false, true}) {
+			filesystem fs;
+			io d(fs);
+			auto h = d.create_exclusive("h");
+			h->sync();
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			h->write_at(0, std::string(512, 'a'));
+			h->sync();
+			h->write_at(0, std::string(512, 'b'));
+			injector window;
+			window.on_sync = [&] { h->write_at(0, std::string(512, 'c')); };
+			if (!in_call) { window.on_sync(); }
+			std::vector<j::File*> listed{&window, h.get()};
+			if (!in_call) { listed.erase(listed.begin()); }
+			d.order_files_and_directory(listed);
+			outcomes[in_call] = reachable(fs, h_bytes);
+		}
+		CHECK(outcomes[0].count("c") && !outcomes[0].count("b"));
+		CHECK(outcomes[1] == outcomes[0]);
 	});
 	run("a failed ordering point whose mark a full sync settled drops nothing, nor the point that took its place", [] {
 		for (bool other_point : {false, true}) {

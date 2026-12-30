@@ -17,6 +17,11 @@ entries are dated.
   A point a full sync already settled drops nothing; the names that settle made durable stay so.
   `test/model_test.cc` compares the crash outcomes, over every coin sequence, with a run without
   the failed points: up to three points in flight, every check order and failing subset.
+- **A point whose listed file's stage fails never happened either.** A fault on a listed faultfs
+  file's stage (or a foreign file's sync) threw out of `order_files_and_directory` before its
+  drop, so the point kept its mark and a crash kept ordering what came before it ahead of what
+  came after. The call now drops the point unless an earlier listed file staged, as a failed
+  directory check does.
 
 ### Fixed (tooling)
 

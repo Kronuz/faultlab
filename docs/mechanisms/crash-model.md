@@ -83,7 +83,9 @@ before its effect closes no epoch; one that fails after it has closed one, like 
 the call ends, so other threads' points open, fail and settle in between. Each point has an
 identity no later point reuses (`filesystem::open_mark`), and its epoch is its index in `marks_`
 now (`epoch_of`). A call that fails before its effect, having staged none of its files, drops its
-point: the crash model then reads as a run in which the point never happened.
+point: the crash model then reads as a run in which the point never happened. That holds whether
+its directory check fails or a listed file's sync or stage does; one that staged a file keeps its
+point, as if it returned.
 
 | Event | `marks_` | Inode records (`staged`, `at_mark`) | `epoch_of` answers |
 |---|---|---|---|
@@ -92,6 +94,7 @@ point: the crash model then reads as a run in which the point never happened.
 | A push | | staged at `marks_.size()`, the next point's epoch | |
 | Its call stages a listed file (`file::stage`) | | the file's `at_mark` at the point's epoch erased; if dirty, its bytes staged there, over what it staged before; a settled point's stage goes to `marks_.size()`, a stray | |
 | A settle (full sync, durable directory sync, device flush) | cleared | staged bytes settle, `at_mark` clears | `marks_.size()`: gone |
+| A listed file's sync or stage fails, before the directory check | no earlier listed file staged: erased, as the next row (`drop_mark`); one did: kept | the failing file's unstaged bytes dropped, as a failed sync drops them; with the point erased, `inode::forget` as the next row | gone, or its index |
 | Its call fails before its effect, nothing staged (`drop_mark`) | erased; later points move down an epoch | `inode::forget`: its pushes wait for the next point, with their bytes at it, unless a later push for the next point supersedes them; its bytes at the point go to the previous point if that one recorded none; later epochs move down | gone; a later point, its new index |
 | A settled point's call fails | unchanged | unchanged | gone |
 | Its call returns, or fails after its effect or having staged | kept | | its index |
@@ -99,10 +102,12 @@ point: the crash model then reads as a run in which the point never happened.
 
 `model_test`'s drop oracle checks this against a reference run: up to three points in flight, every
 interleaving of their opens and checks (a point opens after another's drop), an op after each,
-every failing subset, kept points staging a listed file, crash outcomes enumerated over every coin
-sequence. One case checks the data only: a full sync in a point's call, before a later point
-fails, has already made the names logged before that point durable, and no drop takes a settle
-back.
+every failing subset, kept points staging a listed file, failing points failing at the directory
+check (with or without a listed file staged first) or in a listed file's stage, crash outcomes
+enumerated over every coin sequence. It runs as 32 shards, each its own ctest test, split by the
+reference's hash so each reference runs once. One case checks the data only: a full sync in a
+point's call, before a later point fails, has already made the names logged before that point
+durable, and no drop takes a settle back.
 
 ## Device flush
 

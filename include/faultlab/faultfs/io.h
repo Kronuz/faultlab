@@ -158,13 +158,19 @@ public:
 			mark = fs_->open_mark();
 		}
 		bool staged = false;
-		for (auto* f : files) {
-			if (auto* own = dynamic_cast<file*>(f)) {
-				own->stage(mark);
-				staged = true;
-			} else {
-				f->sync();
+		try {
+			for (auto* f : files) {
+				if (auto* own = dynamic_cast<file*>(f)) {
+					own->stage(mark);
+					staged = true;
+				} else {
+					f->sync();
+				}
 			}
+		} catch (...) {  // a listed file's sync or stage failed: the call fails before its effect
+			std::lock_guard lock(fs_->mu_);
+			if (!staged) { fs_->drop_mark(mark); }
+			throw;
 		}
 		std::lock_guard lock(fs_->mu_);
 		++fs_->calls_;
