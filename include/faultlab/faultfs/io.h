@@ -152,9 +152,11 @@ public:
 	// The files' bytes and the namespace so far, staged ahead of whatever follows.
 	void order_files_and_directory(std::span<journal::File* const> files) override {
 		std::uint64_t mark = 0;
+		std::size_t opened = 0;
 		{
 			std::lock_guard lock(fs_->mu_);
 			fs_->fold_locked();
+			opened = fs_->marks_.size();
 			mark = fs_->open_mark();
 		}
 		bool staged = false;
@@ -170,7 +172,7 @@ public:
 		++fs_->calls_;
 		const fault* f = fs_->check(op::sync_directory);
 		if (f && !f->after) {
-			if (!staged) { fs_->drop_mark(mark); }
+			if (!staged && opened < fs_->marks_.size()) { fs_->drop_mark(fs_->marks_[opened].id); }
 			detail::fail(f->error, "faultfs order_files_and_directory");
 		}
 		if (f) { detail::fail(f->error, "faultfs order_files_and_directory"); }
