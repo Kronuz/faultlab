@@ -90,16 +90,19 @@ point: the crash model then reads as a run in which the point never happened.
 | A point opens (a call starts; a barrier) | appends {log end, new id} | `order_pushed`: each push staged at its epoch records its bytes there, if written since | its index |
 | A write | | `note_write`: its bytes before the write, at the newest epoch, once per point | |
 | A push | | staged at `marks_.size()`, the next point's epoch | |
+| Its call stages a listed file (`file::stage`) | | the file's `at_mark` at the point's epoch erased; if dirty, its bytes staged there, over what it staged before; a settled point's stage goes to `marks_.size()`, a stray | |
 | A settle (full sync, durable directory sync, device flush) | cleared | staged bytes settle, `at_mark` clears | `marks_.size()`: gone |
-| Its call fails before its effect, nothing staged (`drop_mark`) | erased; later points move down an epoch | `inode::forget`: its pushes wait for the next point, with their bytes at it; its bytes at the point go to the previous point if that one recorded none; later epochs move down | gone; a later point, its new index |
-| A dropped or settled point's call fails | unchanged | unchanged | gone |
+| Its call fails before its effect, nothing staged (`drop_mark`) | erased; later points move down an epoch | `inode::forget`: its pushes wait for the next point, with their bytes at it, unless a later push for the next point supersedes them; its bytes at the point go to the previous point if that one recorded none; later epochs move down | gone; a later point, its new index |
+| A settled point's call fails | unchanged | unchanged | gone |
 | Its call returns, or fails after its effect or having staged | kept | | its index |
 | A crash | cleared | cleared | gone |
 
 `model_test`'s drop oracle checks this against a reference run: up to three points in flight, every
-check order, every failing subset, crash outcomes enumerated over every coin sequence. One case
-stays out: a full sync in a point's call, before the point fails, has already made the names logged
-before the point durable, and no drop takes a settle back.
+interleaving of their opens and checks (a point opens after another's drop), an op after each,
+every failing subset, kept points staging a listed file, crash outcomes enumerated over every coin
+sequence. One case checks the data only: a full sync in a point's call, before a later point
+fails, has already made the names logged before that point durable, and no drop takes a settle
+back.
 
 ## Device flush
 
