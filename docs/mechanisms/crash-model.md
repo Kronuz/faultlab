@@ -105,9 +105,8 @@ interleaving of their opens and checks (a point opens after another's drop), an 
 every failing subset, kept points staging a listed file, failing points failing at the directory
 check (with or without a listed file staged first) or in a listed file's stage, crash outcomes
 enumerated over every coin sequence. It runs as 32 shards, each its own ctest test, split by the
-reference's hash so each reference runs once. One case checks the data only: a full sync in a
-point's call, before a later point fails, has already made the names logged before that point
-durable, and no drop takes a settle back.
+reference's hash so each reference runs once. A failing point whose call holds a full sync runs
+in the reference: that sync settled its mark before the check, and no drop takes a settle back.
 
 ## Device flush
 

@@ -108,8 +108,23 @@ struct config {
 	bool fails(int i) const { return fail >> i & 1; }
 	// Whether point i lists h: a kept one if stage_h, a failing one if it fails otherwise than dir.
 	bool lists_h(int i) const { return stage_h && (!fails(i) || by != how::dir); }
-	// Whether point i runs in the reference: one that staged before it failed returned, in effect.
-	bool kept(int i) const { return !fails(i) || lists_h(i); }
+	// Whether the op after event j syncs f.
+	bool syncs(int j) const { return k == kind::push || k == kind::mixed || (k == kind::split && j % 2 == 1); }
+	// Whether a full sync in point i's call settles its mark before its check: no drop takes a
+	// settle back (docs/mechanisms/crash-model.md, "A failed ordering point").
+	bool settled(int i) const {
+		bool open = false;
+		for (int j = 0; j < 2 * n && mode == ff::flush_mode::full; ++j) {
+			const int e = events[std::size_t(j)];
+			if (e == n + i) { return false; }
+			open = open || e == i;
+			if (open && (e < n || check_ops) && syncs(j)) { return true; }
+		}
+		return false;
+	}
+	// Whether point i runs in the reference: one that staged before it failed, or whose mark a
+	// settle took, ran in effect.
+	bool kept(int i) const { return !fails(i) || lists_h(i) || settled(i); }
 	std::string str() const {
 		std::string s = "n=" + std::to_string(n) + " events=";
 		for (int e : events) { s += (e < n ? "o" : "c") + std::to_string(e % n); }
@@ -119,10 +134,6 @@ struct config {
 		s += mode == ff::flush_mode::plain ? " plain" : " full";
 		return s + (barrier ? " kept=sync_data" : " kept=order") + " how=" + how_names[int(by)];
 	}
-	// A full sync in a point's call, before the point fails, settles the names logged before the
-	// point, and no drop takes a settle back (docs/mechanisms/crash-model.md, "A failed ordering
-	// point"): a mixed op in full mode, a failing point after the first.
-	bool settles_names() const { return k == kind::mixed && mode == ff::flush_mode::full && (fail >> 1) != 0; }
 	// What the reference runs, the key its outcomes are memoized by: per event, whether a point
 	// runs and whether an op follows, then what the points and ops are.
 	std::string reference() const {
@@ -190,7 +201,7 @@ void op_after(world& w, const config& c, int j) {
 	if (c.k == kind::name || c.k == kind::mixed || c.k == kind::even || c.k == kind::odd) { w.d.create_exclusive(std::string("n") + ch); }
 	const bool writes = c.k == kind::even || c.k == kind::split ? j % 2 == 0 : c.k == kind::odd ? j % 2 == 1 : c.k != kind::name;
 	if (writes) { w.f->write_at(std::uint64_t(j % 2) * 512, std::string(512, ch)); }
-	if (c.k == kind::push || c.k == kind::mixed || (c.k == kind::split && j % 2 == 1)) { w.f->sync(); }
+	if (c.syncs(j)) { w.f->sync(); }
 }
 
 void tail(world& w, const config& c) {
@@ -309,12 +320,6 @@ void schedules(int n, std::vector<int>& cur, int opened, unsigned checked, std::
 	}
 }
 
-// The outcomes past the names: what a settled name cannot change.
-std::set<std::string> data_of(const std::set<std::string>& outcomes) {
-	std::set<std::string> out;
-	for (const auto& o : outcomes) { out.insert(o.substr(o.find('|'))); }
-	return out;
-}
 
 // FNV-1a: a shard holds the same configs on every platform.
 std::uint64_t fnv(const std::string& s) {
@@ -324,10 +329,9 @@ std::uint64_t fnv(const std::string& s) {
 }
 
 // Every config up to three points whose reference falls in `shard` of `shards` (by its hash, so
-// each reference runs once); prints the first differences, returns their count. Where a full
-// sync settles names before a failing point (settles_names), only the data must match.
+// each reference runs once); prints the first differences, returns their count.
 int differences(unsigned shard, unsigned shards) {
-	int configs = 0, differ = 0, names_only = 0;
+	int configs = 0, differ = 0, settled = 0;
 	int by_how[3] = {};
 	std::map<std::string, std::set<std::string>> references;
 	for (int n = 1; n <= 3; ++n) {
@@ -350,6 +354,12 @@ int differences(unsigned shard, unsigned shards) {
 											if (fnv(key) % shards != shard) { continue; }
 											++configs;
 											++by_how[int(by)];
+											for (int i = 0; i < n; ++i) {
+												if (c.fails(i) && c.settled(i)) {
+													++settled;
+													break;
+												}
+											}
 											world a;
 											if (!in_flight(a, c)) {
 												std::fprintf(stderr, "%s: a point's call failed otherwise than its fault\n", c.str().c_str());
@@ -365,10 +375,6 @@ int differences(unsigned shard, unsigned shards) {
 											const auto got = reachable(a.fs, outcome);
 											const auto& want = ref->second;
 											if (got == want) { continue; }
-											if (c.settles_names() && data_of(got) == data_of(want)) {
-												++names_only;
-												continue;
-											}
 											if (++differ > 8) { continue; }
 											std::string extra, missing;
 											for (const auto& o : got) { extra += want.count(o) ? "" : " [" + o + "]"; }
@@ -384,7 +390,7 @@ int differences(unsigned shard, unsigned shards) {
 			}
 		}
 	}
-	std::printf("drop oracle shard %u/%u: %d configs (dir %d, dir_h %d, stage %d), %zu references, %d differ (%d settled names before a failing point, data equal)\n", shard, shards, configs, by_how[0], by_how[1], by_how[2], references.size(), differ, names_only);
+	std::printf("drop oracle shard %u/%u: %d configs (dir %d, dir_h %d, stage %d), %zu references, %d differ (%d with a failing point a full sync in its call settled)\n", shard, shards, configs, by_how[0], by_how[1], by_how[2], references.size(), differ, settled);
 	return differ;
 }
 
