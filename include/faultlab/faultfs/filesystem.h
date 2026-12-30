@@ -451,11 +451,17 @@ private:
 		marks_.clear();
 		for (auto& [id, node] : inodes_) { node->at_mark.clear(); }
 	}
-	// Removes the newest ordering point and the at_mark records of its epoch.
-	void drop_last_mark() {
-		marks_.pop_back();
+	// Removes ordering point `epoch` and its at_mark records. A point another barrier pushed after
+	// it keeps its own epoch, so this one stays as an empty cut at the previous point's position.
+	void drop_mark(std::size_t epoch) {
+		if (epoch >= marks_.size()) { return; }
+		if (epoch + 1 == marks_.size()) {
+			marks_.pop_back();
+		} else {
+			marks_[epoch] = epoch ? marks_[epoch - 1] : 0;
+		}
 		for (auto& [id, node] : inodes_) {
-			std::erase_if(node->at_mark, [&](const auto& r) { return r.first >= marks_.size(); });
+			std::erase_if(node->at_mark, [&](const auto& r) { return r.first == epoch; });
 		}
 	}
 	// Applies a logged namespace op to `names`, as replay and settling do.

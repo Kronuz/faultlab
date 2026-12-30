@@ -4,6 +4,23 @@ All notable changes to `faultlab`, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the library has no releases, so
 entries are dated.
 
+## 2026-12-29
+
+### Fixed
+
+- **A failed ordering point drops its own mark.** When a fault failed `order_files_and_directory`
+  before its effect and no faultfs file had staged at it, `drop_last_mark` popped the newest
+  mark, which another thread's barrier (`sync_data` on macOS plain, or its own ordering point)
+  may have pushed meanwhile, so a crash could reorder what that barrier ordered. `drop_mark(epoch)`
+  pops only its own mark; with a later one above it, it leaves an empty cut at the previous
+  point's position. Checked by value in `test/model_test.cc`: with the other barrier between a
+  create and a later one, no crash keeps the later name without the earlier.
+
+### Tested
+
+- `filesystem::barrier` records a pushed file's later write at its point (`order_pushed`); a
+  case in `test/model_test.cc` fails without it (macOS plain: push, write, `sync_data`).
+
 ## 2026-12-27
 
 ### Fixed

@@ -765,6 +765,52 @@ int main() {
 		}
 		CHECK(seen.count("AX") && seen.count("A"));
 	});
+	run("a failed ordering point drops its own mark, not one another barrier pushed meanwhile", [] {
+		std::set<std::string> seen;  // each crash's names: "a" created before the other's point, "b" after
+		for (std::uint64_t seed = 0; seed < 256; ++seed) {
+			filesystem fs;
+			io d(fs);
+			injector other;  // another thread's barrier, in flight while this point's call runs
+			other.on_sync = [&] {
+				d.create_exclusive("a");
+				d.order_files_and_directory({});
+			};
+			fs.add_fault({op::sync_directory, 2, EIO});  // this point fails before its effect; the other's is call 1
+			std::vector<j::File*> listed{&other};
+			CHECK_ERRNO(d.order_files_and_directory(listed), EIO);
+			d.create_exclusive("b");
+			fs.crash(seed);
+			const bool a = exists(fs, "a"), b = exists(fs, "b");
+			CHECK(!b || a);  // the other's point still orders "a" ahead of "b"
+			seen.insert(std::string(a ? "a" : "") + (b ? "b" : ""));
+		}
+		CHECK(seen == (std::set<std::string>{"", "a", "ab"}));
+	});
+	run("macOS plain sync_data orders a pushed file's later write at its point", [] {
+		const std::string o(1024, 'o'), x(1024, 'x'), y(1024, 'y');
+		struct row {
+			ff::epoch_pick epochs;
+			ff::sector_pick sectors;
+			std::string want;
+		};
+		for (const auto& [epochs, sectors, want] : {row{ff::epoch_pick::none, ff::sector_pick::fresh, y}, row{ff::epoch_pick::all, ff::sector_pick::fresh, y}, row{ff::epoch_pick::none, ff::sector_pick::old, o}}) {
+			filesystem fs;
+			io d(fs);
+			auto f = d.create_exclusive("f");
+			auto g = d.create_exclusive("g");
+			f->write_at(0, o);
+			f->sync();
+			g->sync();
+			d.sync_directory();
+			fs.set_flush_mode(ff::flush_mode::plain, ff::sync_platform::macos);
+			f->write_at(0, x);
+			f->sync();  // pushes `x`: awaits the next ordering point
+			f->write_at(0, y);  // written after the push, before the point
+			g->sync_data();  // the point: `y` may be kept at it, as `x` may
+			fs.crash(0, {.epochs = epochs, .size = ff::size_pick::current, .sectors = sectors});
+			CHECK(fs.view("f") == want);
+		}
+	});
 	// IO::flush_device: a device cache flush, an op of its own.
 	run("flush_device in plain mode makes the synced bytes durable; a sync after it may not be", [] {
 		std::set<std::pair<char, char>> seen;  // the synced-before and the synced-after file: 'n' kept, 'o' dropped
