@@ -466,10 +466,12 @@ private:
 	// A failed ordering point never happened: point `id` leaves marks_, and every inode's records
 	// read as a run without it would have kept them (inode::forget). One a settle cleared is gone.
 	void drop_mark(std::uint64_t id) {
-		const std::size_t epoch = epoch_of(id);
-		if (epoch == marks_.size()) { return; }
-		marks_.erase(marks_.begin() + std::ptrdiff_t(epoch));
-		for (auto& [_, node] : inodes_) { node->forget(epoch, epoch < marks_.size()); }
+		(void)id;
+		if (marks_.empty()) { return; }  // main pops an empty vector here: undefined, it hangs the oracle
+		marks_.pop_back();
+		for (auto& [_, node] : inodes_) {
+			std::erase_if(node->at_mark, [&](const auto& r) { return r.first >= marks_.size(); });
+		}
 	}
 	// Applies a logged namespace op to `names`, as replay and settling do.
 	static void apply(std::map<std::string, std::uint64_t>& names, const logged& e) {
