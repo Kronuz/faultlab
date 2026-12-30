@@ -468,6 +468,13 @@ private:
 	void drop_mark(std::uint64_t id) {
 		const std::size_t epoch = epoch_of(id);
 		if (epoch == marks_.size()) { return; }
+		if (epoch + 1 < marks_.size()) {
+			marks_[epoch].at = epoch ? marks_[epoch - 1].at : 0;
+			for (auto& [_, node] : inodes_) {
+				std::erase_if(node->at_mark, [&](const auto& r) { return r.first == epoch; });
+			}
+			return;
+		}
 		marks_.erase(marks_.begin() + std::ptrdiff_t(epoch));
 		for (auto& [_, node] : inodes_) { node->forget(epoch, epoch < marks_.size()); }
 	}
