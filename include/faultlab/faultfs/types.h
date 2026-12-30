@@ -211,6 +211,31 @@ struct inode {
 		unmapped.clear();
 		dirty = !staged.empty();  // each staged epoch stays reachable, whatever the newest holds
 	}
+	// Ordering point `epoch` never happened (filesystem::drop_mark): its pushes wait for the next
+	// point, at whose epoch a later write was not noted, so their bytes there are recorded; its
+	// bytes at the point move to the previous point that noted none; later epochs shift down.
+	void forget(std::size_t epoch, bool next_point) {
+		auto find = [](auto& v, std::size_t e) { return std::find_if(v.begin(), v.end(), [&](const auto& r) { return r.first == e; }); };
+		const bool previous = epoch && (find(staged, epoch - 1) != staged.end() || find(at_mark, epoch - 1) != at_mark.end());
+		std::optional<std::string> bytes;  // at the point: at_mark first, as in as_of
+		if (const auto m = find(at_mark, epoch); m != at_mark.end()) {
+			bytes = std::move(m->second);
+			at_mark.erase(m);
+		}
+		if (const auto pushed = find(staged, epoch); pushed != staged.end()) {
+			if (!bytes) { bytes = pushed->second; }
+			if (find(staged, epoch + 1) != staged.end()) {
+				staged.erase(pushed);  // pushed again for the next point: the later push wins, as stage() keeps it
+			} else if (next_point && find(at_mark, epoch + 1) == at_mark.end()) {
+				const std::string* later = as_of(epoch + 1);
+				if (std::string at = later ? *later : flushed(); at != pushed->second) { at_mark.emplace_back(epoch + 1, std::move(at)); }
+			}
+		}
+		if (bytes && epoch && !previous) { at_mark.emplace_back(epoch - 1, std::move(*bytes)); }
+		for (auto* records : {&staged, &at_mark}) {
+			for (auto& r : *records) { r.first -= r.first > epoch; }
+		}
+	}
 	// Stages `bytes` ahead of the changes after ordering point `epoch`, over what it staged before.
 	void stage(std::size_t epoch, std::string bytes) {
 		if (!staged.empty() && staged.back().first == epoch) {

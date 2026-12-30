@@ -229,7 +229,9 @@ void without_failed(world& w, const config& c) {
 	tail(w, c);
 }
 
-// Every config up to `max_n` points; prints the first differences, returns their count.
+// Every config up to `max_n` points; prints the first differences, returns their count. Full
+// mode runs no mixed window: a full sync there settles the names before a point still in flight,
+// kept or not (docs/mechanisms/crash-model.md, "A failed ordering point").
 int differences(int max_n) {
 	int configs = 0, differ = 0;
 	for (int n = 1; n <= max_n; ++n) {
@@ -241,6 +243,7 @@ int differences(int max_n) {
 					for (bool pre_push : {false, true}) {
 						for (int t = 0; t < 3; ++t) {
 							for (auto [mode, barrier] : {std::pair{ff::flush_mode::full, false}, std::pair{ff::flush_mode::plain, false}, std::pair{ff::flush_mode::plain, true}}) {
+								if (k == kind::mixed && mode == ff::flush_mode::full) { continue; }
 								const config c{n, order, fail, k, pre_push, t, mode, barrier};
 								++configs;
 								world a, b;

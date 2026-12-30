@@ -177,9 +177,10 @@ public:
 		detail::inode& node;
 		~accounted() { fs.account(node); }
 	};
-	// Stages the bytes ahead of later changes for ordering point `epoch` (see
-	// io::order_files_and_directory); durable at the next sync_directory.
-	void stage(std::size_t epoch) {
+	// Stages the bytes ahead of later changes for ordering point `mark` (see
+	// io::order_files_and_directory); durable at the next sync_directory. A point a settle cleared
+	// stages for the next one.
+	void stage(std::uint64_t mark) {
 		std::lock_guard lock(fs_->mu_);
 		const accounted resized{*fs_, *node_};
 		enter();
@@ -190,10 +191,11 @@ public:
 			}
 			detail::fail(f->error, "faultfs stage");
 		}
+		const std::size_t epoch = fs_->epoch_of(mark);
 		std::erase_if(node_->at_mark, [&](const auto& r) { return r.first == epoch; });  // the staged bytes are the point's
 		if (node_->dirty) {
 			node_->stage(epoch, node_->flushed());
-			if (epoch >= fs_->marks_.size()) { fs_->strays_.insert(node_->id); }  // settled at the next device flush
+			if (epoch == fs_->marks_.size()) { fs_->strays_.insert(node_->id); }  // settled at the next device flush
 		}
 		node_->unmapped.clear();  // the point orders the mapped stores as writes made here
 	}

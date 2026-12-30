@@ -151,18 +151,16 @@ public:
 	}
 	// The files' bytes and the namespace so far, staged ahead of whatever follows.
 	void order_files_and_directory(std::span<journal::File* const> files) override {
-		std::size_t epoch = 0;
+		std::uint64_t mark = 0;
 		{
 			std::lock_guard lock(fs_->mu_);
 			fs_->fold_locked();
-			epoch = fs_->marks_.size();
-			fs_->marks_.push_back(fs_->log_.size());
-			fs_->order_pushed(epoch);
+			mark = fs_->open_mark();
 		}
 		bool staged = false;
 		for (auto* f : files) {
 			if (auto* own = dynamic_cast<file*>(f)) {
-				own->stage(epoch);
+				own->stage(mark);
 				staged = true;
 			} else {
 				f->sync();
@@ -172,7 +170,7 @@ public:
 		++fs_->calls_;
 		const fault* f = fs_->check(op::sync_directory);
 		if (f && !f->after) {
-			if (!staged) { fs_->drop_mark(epoch); }
+			if (!staged) { fs_->drop_mark(mark); }
 			detail::fail(f->error, "faultfs order_files_and_directory");
 		}
 		if (f) { detail::fail(f->error, "faultfs order_files_and_directory"); }

@@ -327,10 +327,22 @@ private:
 	// ordering point that orders them, every earlier push and the namespace logged so far ahead of
 	// every later change, as order_files_and_directory's does. Nothing persists.
 	void barrier(detail::inode& node) {
-		const std::size_t epoch = marks_.size();
 		push(node);
-		marks_.push_back(log_.size());
+		open_mark();
+	}
+	// An ordering point at the log's end, ordering what the files pushed before it; returns its
+	// identity, which no later point reuses, after a settle's clear_marks either.
+	std::uint64_t open_mark() {
+		const std::size_t epoch = marks_.size();
+		marks_.push_back({log_.size(), ++mark_ids_});
 		order_pushed(epoch);
+		return mark_ids_;
+	}
+	// The epoch of point `id`, or marks_.size() once a settle cleared it.
+	std::size_t epoch_of(std::uint64_t id) const {
+		std::size_t epoch = 0;
+		while (epoch < marks_.size() && marks_[epoch].id != id) { ++epoch; }
+		return epoch;
 	}
 	// Ordering point `epoch` orders what the files pushed before it (a device-wide barrier); a
 	// file written since its push records its bytes at the point too, which a crash cut there may
@@ -451,18 +463,13 @@ private:
 		marks_.clear();
 		for (auto& [id, node] : inodes_) { node->at_mark.clear(); }
 	}
-	// Removes ordering point `epoch` and its at_mark records. A point another barrier pushed after
-	// it keeps its own epoch, so this one stays as an empty cut at the previous point's position.
-	void drop_mark(std::size_t epoch) {
-		if (epoch >= marks_.size()) { return; }
-		if (epoch + 1 == marks_.size()) {
-			marks_.pop_back();
-		} else {
-			marks_[epoch] = epoch ? marks_[epoch - 1] : 0;
-		}
-		for (auto& [id, node] : inodes_) {
-			std::erase_if(node->at_mark, [&](const auto& r) { return r.first == epoch; });
-		}
+	// A failed ordering point never happened: point `id` leaves marks_, and every inode's records
+	// read as a run without it would have kept them (inode::forget). One a settle cleared is gone.
+	void drop_mark(std::uint64_t id) {
+		const std::size_t epoch = epoch_of(id);
+		if (epoch == marks_.size()) { return; }
+		marks_.erase(marks_.begin() + std::ptrdiff_t(epoch));
+		for (auto& [_, node] : inodes_) { node->forget(epoch, epoch < marks_.size()); }
 	}
 	// Applies a logged namespace op to `names`, as replay and settling do.
 	static void apply(std::map<std::string, std::uint64_t>& names, const logged& e) {
@@ -504,8 +511,8 @@ private:
 		for (auto& [id, node] : inodes_) {
 			if (!node->staged.empty()) { node->settle(); }
 		}
-		for (std::size_t i = 0; i < marks_.back(); ++i) { apply(durable_names_, log_[i]); }
-		log_.erase(log_.begin(), log_.begin() + std::ptrdiff_t(marks_.back()));
+		for (std::size_t i = 0; i < marks_.back().at; ++i) { apply(durable_names_, log_[i]); }
+		log_.erase(log_.begin(), log_.begin() + std::ptrdiff_t(marks_.back().at));
 		clear_marks();
 		strays_.clear();
 		pushed_.clear();
@@ -641,7 +648,7 @@ private:
 		// the last whole epoch's mark survive, ops up to the first lost epoch's mark may, and later
 		// ones do not.
 		auto names = durable_names_;
-		const std::size_t kept = whole ? marks_[whole - 1] : 0, cut_at = whole < epochs ? marks_[whole] : log_.size();
+		const std::size_t kept = whole ? marks_[whole - 1].at : 0, cut_at = whole < epochs ? marks_[whole].at : log_.size();
 		std::set<std::uint64_t> unlinked;  // files a dropped link would have named
 		std::size_t at = 0;
 		for (const auto& e : log_) {
@@ -728,6 +735,7 @@ private:
 		directories_ = o.directories_;
 		log_ = o.log_;
 		marks_ = o.marks_;
+		mark_ids_ = o.mark_ids_;
 		strays_ = o.strays_;
 		pushed_ = o.pushed_;
 		rules_ = o.rules_;
@@ -766,6 +774,7 @@ private:
 		directories_ = std::move(o.directories_);
 		log_ = std::move(o.log_);
 		marks_ = std::move(o.marks_);
+		mark_ids_ = o.mark_ids_;
 		strays_ = std::move(o.strays_);
 		pushed_ = std::move(o.pushed_);
 		unreferenced_ = std::move(o.unreferenced_);
@@ -803,7 +812,12 @@ private:
 	name_map names_, durable_names_;  // by path: "name" or "dir/name"
 	std::set<std::string> directories_;  // every directory but the root, durable at once
 	std::vector<logged> log_;
-	std::vector<std::size_t> marks_;  // per ordering point: log_ entries before it are staged ahead of those after
+	struct mark {
+		std::size_t at;  // log_ entries before it are staged ahead of those after
+		std::uint64_t id;  // its identity (open_mark)
+	};
+	std::vector<mark> marks_;  // per ordering point, by epoch
+	std::uint64_t mark_ids_ = 0;  // the last point's identity
 	std::set<std::uint64_t> strays_;  // inodes staged with no ordering point: a plain sync's, or after another thread's sync_directory settled theirs
 	std::set<std::uint64_t> pushed_;  // the strays a plain sync staged (push), which the next ordering point orders
 	std::set<std::uint64_t> unreferenced_;  // inodes with no refs, freed once no handle holds them
