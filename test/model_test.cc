@@ -15,9 +15,14 @@
 
 #include "check.h"
 
+#include <condition_variable>
+#include <cstdio>
 #include <functional>
 #include <iterator>
+#include <mutex>
+#include <numeric>
 #include <set>
+#include <thread>
 
 namespace ff = kronuz::faultlab;
 namespace j = kronuz::journal;
@@ -47,6 +52,223 @@ struct injector final : j::File {
 	void truncate(std::uint64_t) override {}
 	void sync() override { on_sync(); }
 };
+
+// Every outcome a crash of `fs` can reach: each coin sequence crash() can draw, enumerated depth
+// first (a sequence past its prefix draws false), on a snapshot per sequence.
+std::set<std::string> reachable(const filesystem& fs, const std::function<std::string(filesystem&)>& outcome) {
+	std::set<std::string> out;
+	std::vector<bool> prefix;
+	for (;;) {
+		std::vector<bool> drawn;
+		auto copy = fs.snapshot();
+		ff::detail::crash_access::crash(copy, 0, [&](ff::detail::coin_site, op) -> std::optional<bool> {
+			drawn.push_back(drawn.size() < prefix.size() && prefix[drawn.size()]);
+			return drawn.back();
+		});
+		out.insert(outcome(copy));
+		while (!drawn.empty() && drawn.back()) { drawn.pop_back(); }
+		if (drawn.empty()) { return out; }
+		drawn.back() = true;
+		prefix = std::move(drawn);
+	}
+}
+
+// The drop oracle: `n` ordering points in flight at once, pushed in order, checked in `order`
+// (sequenced threads), the `fail` subset failing before its effect. A dropped point must leave
+// the crash model as if it never happened: the reachable outcomes equal those of the same ops run
+// in sequence with only the kept points.
+namespace drop_oracle {
+
+enum class kind { name, write, push, mixed };  // the op each point's window runs
+const char* const kind_names[] = {"name", "write", "push", "mixed"};
+
+struct config {
+	int n;
+	std::vector<int> order;  // order[k]: the point whose check runs k-th
+	unsigned fail;  // bit i: point i fails before its effect
+	kind k;
+	bool pre_push;  // f written and synced before the points
+	int tail;  // after them: 0 nothing, 1 a create and a write, 2 an ordering point and then those
+	ff::flush_mode mode;
+	bool barrier;  // the kept points are sync_data on g (F_BARRIERFSYNC), else ordering points
+	std::string str() const {
+		std::string s = "n=" + std::to_string(n) + " checks=";
+		for (int i : order) { s += char('0' + i); }
+		s += " fail=";
+		for (int i = 0; i < n; ++i) { s += (fail >> i & 1) ? 'F' : '.'; }
+		s += std::string(" op=") + kind_names[int(k)] + (pre_push ? " prepush" : "") + " tail=" + std::to_string(tail);
+		s += mode == ff::flush_mode::plain ? " plain" : " full";
+		return s + (barrier ? " kept=sync_data" : " kept=order");
+	}
+};
+
+struct world {
+	filesystem fs;
+	io d{fs};
+	std::unique_ptr<j::File> f, g;
+};
+
+// The names but f and g, then f's first byte per sector.
+std::string outcome(filesystem& fs) {
+	std::string s;
+	bool has_f = false;
+	for (const auto& n : fs.list()) {
+		has_f = has_f || n == "f";
+		if (n != "f" && n != "g") { s += n + ","; }
+	}
+	s += '|';
+	if (!has_f) { return s + "-"; }
+	const std::string v(fs.view("f"));
+	for (std::size_t at = 0; at < v.size(); at += 512) { s += v[at] ? v[at] : '0'; }
+	return s;
+}
+
+void setup(world& w, const config& c) {
+	w.f = w.d.create_exclusive("f");
+	w.g = w.d.create_exclusive("g");
+	w.f->write_at(0, std::string(1024, 'o'));
+	w.f->sync();
+	w.g->sync();
+	w.d.sync_directory();
+	w.fs.set_flush_mode(c.mode, ff::sync_platform::macos);
+	if (c.pre_push) {
+		w.f->write_at(0, std::string(1024, 'p'));
+		w.f->sync();
+	}
+}
+
+void window_op(world& w, const config& c, int i) {
+	const char ch = char('a' + i);
+	if (c.k == kind::name || c.k == kind::mixed) { w.d.create_exclusive(std::string("n") + ch); }
+	if (c.k != kind::name) { w.f->write_at(std::uint64_t(i % 2) * 512, std::string(512, ch)); }
+	if (c.k == kind::push || c.k == kind::mixed) { w.f->sync(); }
+}
+
+void tail(world& w, const config& c) {
+	if (c.tail == 2) { w.d.order_files_and_directory({}); }
+	if (c.tail >= 1) {
+		w.d.create_exclusive("z");
+		w.f->write_at(512, std::string(512, 'z'));
+	}
+}
+
+// Each point's thread pushes its point (step i), runs its window op, and checks when step n + its
+// place in `order` comes.
+bool in_flight(world& w, const config& c) {
+	setup(w, c);
+	std::vector<int> place(c.n);
+	for (int k = 0; k < c.n; ++k) { place[c.order[k]] = k; }
+	auto ordering = [&](int i) { return (c.fail >> i & 1) || !c.barrier; };
+	// Rules stop at the first that fires, so the k-th failing check, call c_k, has nth c_k - k.
+	int call = 0, failing = 0;
+	for (int k = 0; k < c.n; ++k) {
+		const int i = c.order[k];
+		if (!ordering(i)) { continue; }
+		++call;
+		if (c.fail >> i & 1) { w.fs.add_fault({op::sync_directory, std::uint64_t(call - failing++), EIO}); }
+	}
+	std::mutex m;
+	std::condition_variable cv;
+	int step = 0;
+	auto wait_for = [&](int s) {
+		std::unique_lock lock(m);
+		cv.wait(lock, [&] { return step == s; });
+	};
+	auto advance = [&] {
+		{
+			std::lock_guard lock(m);
+			++step;
+		}
+		cv.notify_all();
+	};
+	std::vector<char> threw(std::size_t(c.n), 0);
+	std::vector<std::thread> threads;
+	for (int i = 0; i < c.n; ++i) {
+		threads.emplace_back([&, i] {
+			wait_for(i);
+			if (!ordering(i)) {
+				w.g->sync_data();
+				window_op(w, c, i);
+				advance();
+				wait_for(c.n + place[i]);
+				advance();
+				return;
+			}
+			injector window;
+			window.on_sync = [&] {
+				window_op(w, c, i);
+				advance();
+				wait_for(c.n + place[i]);
+			};
+			std::vector<j::File*> listed{&window};
+			try {
+				w.d.order_files_and_directory(listed);
+			} catch (const std::system_error&) { threw[std::size_t(i)] = 1; }
+			advance();
+		});
+	}
+	for (auto& t : threads) { t.join(); }
+	bool ok = true;
+	for (int i = 0; i < c.n; ++i) { ok = ok && bool(threw[std::size_t(i)]) == bool(c.fail >> i & 1); }
+	tail(w, c);
+	return ok;
+}
+
+void without_failed(world& w, const config& c) {
+	setup(w, c);
+	for (int i = 0; i < c.n; ++i) {
+		if (!(c.fail >> i & 1)) {
+			if (c.barrier) {
+				w.g->sync_data();
+			} else {
+				w.d.order_files_and_directory({});
+			}
+		}
+		window_op(w, c, i);
+	}
+	tail(w, c);
+}
+
+// Every config up to `max_n` points; prints the first differences, returns their count.
+int differences(int max_n) {
+	int configs = 0, differ = 0;
+	for (int n = 1; n <= max_n; ++n) {
+		std::vector<int> order(static_cast<std::size_t>(n));
+		std::iota(order.begin(), order.end(), 0);
+		do {
+			for (unsigned fail = 0; fail < (1u << n); ++fail) {
+				for (kind k : {kind::name, kind::write, kind::push, kind::mixed}) {
+					for (bool pre_push : {false, true}) {
+						for (int t = 0; t < 3; ++t) {
+							for (auto [mode, barrier] : {std::pair{ff::flush_mode::full, false}, std::pair{ff::flush_mode::plain, false}, std::pair{ff::flush_mode::plain, true}}) {
+								const config c{n, order, fail, k, pre_push, t, mode, barrier};
+								++configs;
+								world a, b;
+								if (!in_flight(a, c)) {
+									std::fprintf(stderr, "%s: a point's call failed otherwise than its fault\n", c.str().c_str());
+									++differ;
+									continue;
+								}
+								without_failed(b, c);
+								const auto got = reachable(a.fs, outcome), want = reachable(b.fs, outcome);
+								if (got == want) { continue; }
+								if (++differ > 8) { continue; }
+								std::string extra, missing;
+								for (const auto& o : got) { extra += want.count(o) ? "" : " [" + o + "]"; }
+								for (const auto& o : want) { missing += got.count(o) ? "" : " [" + o + "]"; }
+								std::fprintf(stderr, "%s: model only%s; reference only%s\n", c.str().c_str(), extra.c_str(), missing.c_str());
+							}
+						}
+					}
+				}
+			}
+		} while (std::next_permutation(order.begin(), order.end()));
+	}
+	std::printf("drop oracle: %d configs, %d differ\n", configs, differ);
+	return differ;
+}
+
+}  // namespace drop_oracle
 
 }  // namespace
 
@@ -785,6 +1007,30 @@ int main() {
 			seen.insert(std::string(a ? "a" : "") + (b ? "b" : ""));
 		}
 		CHECK(seen == (std::set<std::string>{"", "a", "ab"}));
+	});
+	run("a dropped ordering point leaves the crash model as if it never happened: up to three in flight, every check order and failing subset", [] {
+		CHECK(drop_oracle::differences(3) == 0);
+	});
+	run("a failed ordering point whose mark a full sync settled drops nothing, nor the point that took its place", [] {
+		for (bool other_point : {false, true}) {
+			filesystem fs;
+			io d(fs);
+			auto f = d.create_exclusive("f");
+			d.sync_directory();
+			injector window;
+			window.on_sync = [&] {
+				f->write_at(0, "x");
+				f->sync();  // full: settles what the points staged, this one's mark with it
+				d.create_exclusive("a");
+				if (other_point) { d.order_files_and_directory({}); }  // the first point since: same position
+			};
+			fs.add_fault({op::sync_directory, other_point ? 2u : 1u, EIO});
+			std::vector<j::File*> listed{&window};
+			CHECK_ERRNO(d.order_files_and_directory(listed), EIO);
+			d.create_exclusive("b");
+			const auto seen = reachable(fs, [](filesystem& state) { return std::string(exists(state, "a") ? "a" : "") + (exists(state, "b") ? "b" : ""); });
+			CHECK(seen == (other_point ? std::set<std::string>{"", "a", "ab"} : std::set<std::string>{"", "a", "b", "ab"}));
+		}
 	});
 	run("macOS plain sync_data orders a pushed file's later write at its point", [] {
 		const std::string o(1024, 'o'), x(1024, 'x'), y(1024, 'y');
