@@ -23,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -53,6 +54,15 @@ struct injector final : j::File {
 	std::size_t write_at(std::uint64_t, std::string_view b) override { return b.size(); }
 	void truncate(std::uint64_t) override {}
 	void sync() override { on_sync(); }
+};
+
+// A foreign File whose sync() fails with EIO.
+struct thrower final : j::File {
+	std::uint64_t size() override { return 0; }
+	std::size_t read_at(std::uint64_t, std::span<char>) override { return 0; }
+	std::size_t write_at(std::uint64_t, std::string_view b) override { return b.size(); }
+	void truncate(std::uint64_t) override {}
+	void sync() override { throw std::system_error(EIO, std::generic_category(), "foreign sync"); }
 };
 
 // Every outcome a crash of `fs` can reach: each coin sequence crash() can draw, enumerated depth
@@ -1197,6 +1207,58 @@ int main(int argc, char** argv) {
 			d.create_exclusive("b");
 			const auto seen = reachable(fs, [](filesystem& state) { return std::string(exists(state, "a") ? "a" : "") + (exists(state, "b") ? "b" : ""); });
 			CHECK(seen == (other_point ? std::set<std::string>{"", "a", "ab"} : std::set<std::string>{"", "a", "b", "ab"}));
+		}
+	});
+	run("a listed foreign file whose sync fails drops its point, unless an earlier listed file staged: the crash model is as if the point never happened", [] {
+		// Reference: nothing staged leaves no point; g listed first staged and keeps its point.
+		auto outcome = [](filesystem& fs) {
+			std::string names;
+			for (const auto& n : fs.list()) { names += n + ","; }
+			return drop_oracle::sectors(fs, "g") + "|" + drop_oracle::sectors(fs, "h") + "|" + names;
+		};
+		for (auto mode : {ff::flush_mode::plain, ff::flush_mode::full}) {
+			for (bool earlier : {false, true}) {
+				for (bool g_first : {false, true}) {
+					for (int tail = 0; tail < 3; ++tail) {
+						std::set<std::string> seen[2];
+						for (bool reference : {false, true}) {
+							filesystem fs;
+							io d(fs);
+							auto g = d.create_exclusive("g");
+							auto h = d.create_exclusive("h");
+							g->sync();
+							h->sync();
+							d.sync_directory();
+							fs.set_flush_mode(mode, ff::sync_platform::macos);
+							if (earlier) { d.order_files_and_directory({}); }
+							h->write_at(0, std::string(512, 'h'));
+							h->sync();
+							g->write_at(0, std::string(512, 'g'));
+							d.create_exclusive("a");
+							thrower t;
+							std::vector<j::File*> listed;
+							if (g_first) { listed.push_back(g.get()); }
+							if (!reference) {
+								listed.push_back(&t);
+								CHECK_ERRNO(d.order_files_and_directory(listed), EIO);
+							} else if (g_first) {
+								d.order_files_and_directory(listed);
+							}
+							d.create_exclusive("b");
+							h->write_at(512, std::string(512, 'H'));
+							h->sync();
+							g->write_at(512, std::string(512, 'G'));
+							if (tail == 2) { d.order_files_and_directory({}); }
+							if (tail >= 1) {
+								d.create_exclusive("z");
+								h->write_at(0, std::string(512, 'z'));
+							}
+							seen[reference] = reachable(fs, outcome);
+						}
+						CHECK(seen[0] == seen[1]);
+					}
+				}
+			}
 		}
 	});
 	run("macOS plain sync_data orders a pushed file's later write at its point", [] {
