@@ -79,8 +79,9 @@ std::set<std::string> reachable(const filesystem& fs, const std::function<std::s
 // in sequence with only the kept points.
 namespace drop_oracle {
 
-enum class kind { name, write, push, mixed };  // the op each point's window runs
-const char* const kind_names[] = {"name", "write", "push", "mixed"};
+// The op each point's window runs; even and odd create in every window and write in every other.
+enum class kind { name, write, push, mixed, even, odd };
+const char* const kind_names[] = {"name", "write", "push", "mixed", "even", "odd"};
 
 struct config {
 	int n;
@@ -139,8 +140,9 @@ void setup(world& w, const config& c) {
 
 void window_op(world& w, const config& c, int i) {
 	const char ch = char('a' + i);
-	if (c.k == kind::name || c.k == kind::mixed) { w.d.create_exclusive(std::string("n") + ch); }
-	if (c.k != kind::name) { w.f->write_at(std::uint64_t(i % 2) * 512, std::string(512, ch)); }
+	if (c.k != kind::write && c.k != kind::push) { w.d.create_exclusive(std::string("n") + ch); }
+	const bool writes = c.k == kind::even ? i % 2 == 0 : c.k == kind::odd ? i % 2 == 1 : c.k != kind::name;
+	if (writes) { w.f->write_at(std::uint64_t(i % 2) * 512, std::string(512, ch)); }
 	if (c.k == kind::push || c.k == kind::mixed) { w.f->sync(); }
 }
 
@@ -239,7 +241,7 @@ int differences(int max_n) {
 		std::iota(order.begin(), order.end(), 0);
 		do {
 			for (unsigned fail = 0; fail < (1u << n); ++fail) {
-				for (kind k : {kind::name, kind::write, kind::push, kind::mixed}) {
+				for (kind k : {kind::name, kind::write, kind::push, kind::mixed, kind::even, kind::odd}) {
 					for (bool pre_push : {false, true}) {
 						for (int t = 0; t < 3; ++t) {
 							for (auto [mode, barrier] : {std::pair{ff::flush_mode::full, false}, std::pair{ff::flush_mode::plain, false}, std::pair{ff::flush_mode::plain, true}}) {
