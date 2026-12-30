@@ -226,10 +226,8 @@ struct inode {
 			if (!bytes) { bytes = pushed->second; }
 			if (find(staged, epoch + 1) != staged.end()) {
 				staged.erase(pushed);  // pushed again for the next point: the later push wins, as stage() keeps it
-			} else if (next_point && find(at_mark, epoch + 1) == at_mark.end()) {
-				const std::string* later = as_of(epoch + 1);
-				if (std::string at = later ? *later : flushed(); at != pushed->second) { at_mark.emplace_back(epoch + 1, std::move(at)); }
 			}
+			(void)next_point;
 		}
 		if (bytes && epoch && !previous) { at_mark.emplace_back(epoch - 1, std::move(*bytes)); }
 		for (auto* records : {&staged, &at_mark}) {
