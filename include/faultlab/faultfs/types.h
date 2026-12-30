@@ -231,7 +231,7 @@ struct inode {
 				if (std::string at = later ? *later : flushed(); at != pushed->second) { at_mark.emplace_back(epoch + 1, std::move(at)); }
 			}
 		}
-		if (bytes && epoch && !previous) { at_mark.emplace_back(epoch - 1, std::move(*bytes)); }
+		(void)previous;
 		for (auto* records : {&staged, &at_mark}) {
 			for (auto& r : *records) { r.first -= r.first > epoch; }
 		}
